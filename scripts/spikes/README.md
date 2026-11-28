@@ -91,3 +91,48 @@ Extra keys in the manifest are ignored. Only the file name of `audio_file` is us
 ### Tests
 
 `tests/spikes/` covers the scoring, the spending cap, the clip checks, the request shapes and the command line. The tests use synthetic clips and a mocked HTTP transport, so `pytest` stays offline.
+
+## `collection_caption_probe.py`: the caption of a collection-saved reel (SAV-43)
+
+A reel saved into a collaborative collection shared with the bot arrives as `unsupported_type` with only an MP4 link, so it has no caption (record [0003](../../docs/decisions/0003-collaborative-collections.md)). This probe tries the official read-only Graph API routes that weren't tested before: the message by its Graph id, its edges, and an IG Media lookup by the `asset_id` in the MP4 link, on v27.0 and v21.0. Record 0003's SAV-43 section lists every step and what Meta's documentation predicts for it.
+
+The script uses only the standard library, so it needs Python 3.12 but no virtualenv or dependency. macOS's own `python3` is older, so the commands below use `uv run --no-project --python 3.12 python`; any Python 3.12 works the same. **Copy it to a folder outside every Git repository and worktree and run it there.** It refuses webhook files and raw folders inside a Git tree.
+
+### 1. Record the samples (Muhammed, about 10 minutes)
+
+Run a signature-checking recorder behind ngrok as in record 0002 ("How to record again"). Keep raw bodies in a private folder such as `~/savedagent-probe/` (not in a repo). Then, from the tester account, without other messages in between:
+
+1. **C1:** save a third-party reel **that has a caption** into the collection shared with the bot. Save the webhook body as `c1.json`.
+2. **S1:** send **the same reel** to the bot with the Send button. Save it as `s1.json`. Its caption is the reference the probe looks for; it is never printed.
+3. **C3 (optional):** save a reel **published by the bot account, with a caption**, into the collection. Save it as `c3.json`. Skip it if the bot has no such reel.
+
+Run the probe within a few minutes: only the 20 newest messages of a chat can be read.
+
+### 2. Dry run (no token, nothing sent)
+
+```bash
+cd ~/savedagent-probe
+uv run --no-project --python 3.12 python -I collection_caption_probe.py --collection-webhook c1.json --send-webhook s1.json \
+    --own-collection-webhook c3.json
+```
+
+It prints the webhook facts (step W1) and the plan with placeholders. It must say 30 requests or fewer.
+
+### 3. Live run (read-only, needs Muhammed's approval on SAV-43)
+
+```bash
+uv run --no-project --python 3.12 python -I collection_caption_probe.py --collection-webhook c1.json --send-webhook s1.json \
+    --own-collection-webhook c3.json --live
+```
+
+Paste the bot's token from **API setup with Unified login → Generate access tokens** at the hidden prompt. It is sent only in the `Authorization` header, never stored, and never printed.
+
+- `--host instagram` repeats the run on `graph.instagram.com`. It needs a token from Business Login for Instagram; the existing Unified-login token is rejected there (record 0013, B0). Getting a new token needs Muhammed's approval.
+- `--versions v27.0,v21.0` is the default.
+- `--raw-dir <folder outside any repo>` keeps raw responses for the owner's private check, with the token redacted. Delete them after the results are posted.
+
+### 4. Post the results
+
+The output is a Markdown table that holds only steps, request templates, statuses, error codes, field names, string lengths, whether a `caption` field came back, and where the S1 caption was found, if anywhere. Check it once for anything private, then post it on SAV-43 with the date, the host and versions, and which samples were used. Then delete `c1.json`, `s1.json`, `c3.json` and any raw folder.
+
+Tests: `tests/spikes/test_collection_caption_probe.py` uses the anonymized fixtures and a fake Graph API, so `pytest` stays offline.
