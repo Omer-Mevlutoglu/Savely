@@ -4,7 +4,7 @@ A collection the user named before the save confirmation started is left to
 that confirmation ("Saved as café · in Food"). An item whose indexing fails
 for good never gets one, so whatever marks it `failed` (the indexer, or the
 stuck-item sweeper) confirms the collection itself, once, in the user's
-language: "Saved to Food".
+language: "Saved to Food", as a reply that quotes the item's reel (SAV-41).
 
 Two steps, like the save confirmation:
 
@@ -170,6 +170,7 @@ class CollectionAcknowledger:
             recipient_id=await recipient_of(session, item.user_id, item.platform),
             language=await language_of(session, item.user_id),
             collection=item.collection,
+            source_message_id=item.source_message_id,
             last_user_message_at=item.saved_at,
         )
         await record_step(

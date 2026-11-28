@@ -16,6 +16,10 @@ deleted message id) moves on to the next one. Whether Instagram actually
 showed the quote cannot be seen in Meta's answer, so a reply that was accepted
 counts as delivered.
 
+The intro can quote a message too (`intro_reply_to_message_id`), e.g. the
+collection confirmation the chat worker sends about one save. It goes through
+`app.agent.replies.quoting`: a refused quote is sent once without it.
+
 When the reply window has closed, nothing more is sent. Any other messenger
 error (throttled, unreachable, delivery unknown) is raised; it is never retried
 here as another step, so a message that may have been delivered is not sent
@@ -35,6 +39,7 @@ from app.agent.replies.messenger import (
     SendResult,
     SendStatus,
 )
+from app.agent.replies.quoting import QuoteOutcome, send_quoting
 from app.agent.replies.templates import ReplyWording, ResultLine, result_reply
 
 logger = logging.getLogger(__name__)
@@ -87,12 +92,15 @@ class AnswerMessages:
         results: The items to show, in order, already capped.
         wording: The bot's own words in the user's language.
         intro_quick_replies: Buttons under the intro, e.g. "Yes, delete".
+        intro_reply_to_message_id: The message the intro quotes, e.g. the share
+            a collection confirmation is about; `None` for a plain intro.
     """
 
     intro: str = field(repr=False)
     results: tuple[ResultCard, ...]
     wording: ReplyWording | None
     intro_quick_replies: tuple[QuickReply, ...] = ()
+    intro_reply_to_message_id: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -101,7 +109,8 @@ class DeliveryReport:
 
     Attributes:
         sent: How many messages were sent, the intro included.
-        fallbacks: How many results needed a fallback step.
+        fallbacks: How many messages needed a fallback: results that took a
+            later step, and an intro whose quote was refused.
         outside_reply_window: Whether sending stopped because the window had closed.
     """
 
@@ -159,8 +168,7 @@ class AnswerSender:
         sent = 0
         fallbacks = 0
         try:
-            intro = OutgoingMessage(answer.intro, quick_replies=answer.intro_quick_replies)
-            await self._send_one(recipient_id, intro, last_user_message_at)
+            fallbacks += await self._send_intro(recipient_id, answer, last_user_message_at)
             sent += 1
             for position, card in enumerate(answer.results, start=1):
                 line = ResultLine(
@@ -174,6 +182,20 @@ class AnswerSender:
         except _WindowClosedError:
             return DeliveryReport(sent=sent, fallbacks=fallbacks, outside_reply_window=True)
         return DeliveryReport(sent=sent, fallbacks=fallbacks, outside_reply_window=False)
+
+    async def _send_intro(
+        self, recipient_id: str, answer: AnswerMessages, last_user_message_at: datetime
+    ) -> int:
+        """Send the intro, quoting its message if it has one; return 1 if the quote was refused."""
+        intro = OutgoingMessage(
+            answer.intro,
+            quick_replies=answer.intro_quick_replies,
+            reply_to_message_id=answer.intro_reply_to_message_id,
+        )
+        quoted = await send_quoting(self._messenger, recipient_id, intro, last_user_message_at)
+        if quoted.result.status is SendStatus.OUTSIDE_REPLY_WINDOW:
+            raise _WindowClosedError
+        return int(quoted.quote is QuoteOutcome.REFUSED_SENT_PLAIN)
 
     async def _send_result(
         self,
