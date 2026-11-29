@@ -1,0 +1,74 @@
+name: Report mutation testing
+description: >
+  Writes mutmut's results as a Markdown report to the job summary and uploads the
+  report, every result and the diffs of the surviving mutants as an artifact.
+
+inputs:
+  title:
+    description: Heading of the report.
+    required: true
+  patterns-file:
+    description: File of mutmut name patterns to report on. Empty reports every mutant.
+    required: false
+    default: ""
+  diffs-in-summary:
+    description: How many surviving mutants are shown as diffs in the job summary.
+    required: true
+  artifact-name:
+    description: Name of the uploaded artifact.
+    required: true
+  retention-days:
+    description: How long GitHub keeps the artifact.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Write the report
+      shell: bash
+      env:
+        TITLE: ${{ inputs.title }}
+        PATTERNS_FILE: ${{ inputs.patterns-file }}
+        DIFFS_IN_SUMMARY: ${{ inputs.diffs-in-summary }}
+        ARTIFACT_NAME: ${{ inputs.artifact-name }}
+      run: |
+        mkdir -p mutation-report
+        mutmut results --all true > mutation-report/results.txt
+        selection=()
+        if [ -n "$PATTERNS_FILE" ]; then
+          selection=(--patterns "$PATTERNS_FILE")
+        fi
+        python -m scripts.ci.mutation_report summary mutation-report/results.txt \
+          "${selection[@]}" --title "$TITLE" > mutation-report/report.md
+        python -m scripts.ci.mutation_report survivors mutation-report/results.txt \
+          "${selection[@]}" > mutation-report/survivors.txt
+        while read -r name; do
+          mutmut show "$name"
+          echo
+        done < mutation-report/survivors.txt > mutation-report/survivors.diff
+        cp mutants/mutmut-cicd-stats.json mutation-report/ 2>/dev/null || true
+
+        cat mutation-report/report.md >> "$GITHUB_STEP_SUMMARY"
+        survivors=$(wc -l < mutation-report/survivors.txt)
+        if [ "$survivors" -gt 0 ]; then
+          {
+            echo "### Surviving mutants (first $DIFFS_IN_SUMMARY of $survivors)"
+            echo
+            echo '```diff'
+            head -n "$DIFFS_IN_SUMMARY" mutation-report/survivors.txt | while read -r name; do
+              mutmut show "$name"
+              echo
+            done
+            echo '```'
+            echo
+            echo "All results and diffs are in the \`$ARTIFACT_NAME\` artifact."
+          } >> "$GITHUB_STEP_SUMMARY"
+        fi
+
+    - name: Upload the report
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: mutation-report/
+        retention-days: ${{ inputs.retention-days }}
+        if-no-files-found: error

@@ -1,0 +1,48 @@
+name: Start the test services
+description: >
+  Installs ffmpeg, then builds and starts the same Postgres image as `docker compose`
+  (docker/postgres: Postgres 16 with PostGIS and pgvector) on localhost:5432.
+  Redis runs as a service container of the job. Decision record 0019 explains the split.
+
+runs:
+  using: composite
+  steps:
+    - name: Install ffmpeg and ffprobe
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install --yes --no-install-recommends ffmpeg
+        ffmpeg -version | head -n 1
+
+    - name: Build the Postgres image from docker/postgres
+      shell: bash
+      run: docker build --tag savely-test-postgres docker/postgres
+
+    # A throwaway server on the runner, reachable only from the runner. The
+    # tests create and drop their own databases on it (tests/database.py), so
+    # the superuser connects without a password and no credential exists.
+    - name: Start Postgres
+      shell: bash
+      run: |
+        docker run --detach --name savely-test-postgres \
+          --env POSTGRES_HOST_AUTH_METHOD=trust \
+          --publish 127.0.0.1:5432:5432 \
+          --health-cmd "pg_isready --username postgres" \
+          --health-interval 2s --health-timeout 5s --health-retries 30 \
+          savely-test-postgres
+
+    - name: Wait until Postgres is healthy
+      shell: bash
+      run: |
+        for attempt in $(seq 1 60); do
+          status=$(docker inspect --format '{{.State.Health.Status}}' savely-test-postgres)
+          if [ "$status" = healthy ]; then
+            docker exec savely-test-postgres psql --username postgres --tuples-only \
+              --command "SELECT name, default_version FROM pg_available_extensions WHERE name IN ('postgis', 'vector') ORDER BY name"
+            exit 0
+          fi
+          sleep 2
+        done
+        docker logs savely-test-postgres
+        echo "::error title=Postgres::Postgres did not become healthy"
+        exit 1

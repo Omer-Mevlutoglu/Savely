@@ -1,0 +1,142 @@
+# The four checks of AGENTS.md §3, each a separate check on every pull request to
+# main and every push to main. Decision record 0019; how to read them:
+# docs/development.md, "Continuous integration".
+#
+# Started by hand on main with a pull request and its approved head SHA, the same
+# checks test that head merged into main, without changing the pull request's
+# branch (.github/actions/pull-request-head). This is for pull requests opened
+# before CI existed; such a run is not a check on the pull request itself.
+name: CI
+run-name: >-
+  ${{ github.event_name == 'workflow_dispatch'
+      && format('CI for pull request #{0} at {1}', inputs.pr_number, inputs.head_sha)
+      || '' }}
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Number of the pull request to test
+        required: true
+        type: string
+      head_sha:
+        description: Its approved full head SHA (the run stops if the head differs)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels its older run, and a new manual run for a pull
+# request cancels its older manual run. Every push to main keeps its own run.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || inputs.pr_number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  format:
+    name: ruff format
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # Full history: a manual run merges a pull request's head into main, which
+          # needs their common ancestor, and every run reports the tested commit's parents.
+          fetch-depth: 0
+      - if: github.event_name == 'workflow_dispatch'
+        uses: ./.github/actions/pull-request-head
+        with:
+          pr-number: ${{ inputs.pr_number }}
+          head-sha: ${{ inputs.head_sha }}
+      - uses: ./.github/actions/setup-project
+      - run: ruff format --check .
+
+  lint:
+    name: ruff check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # Full history: a manual run merges a pull request's head into main, which
+          # needs their common ancestor, and every run reports the tested commit's parents.
+          fetch-depth: 0
+      - if: github.event_name == 'workflow_dispatch'
+        uses: ./.github/actions/pull-request-head
+        with:
+          pr-number: ${{ inputs.pr_number }}
+          head-sha: ${{ inputs.head_sha }}
+      - uses: ./.github/actions/setup-project
+      - run: ruff check --output-format=github .
+
+  types:
+    name: mypy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # Full history: a manual run merges a pull request's head into main, which
+          # needs their common ancestor, and every run reports the tested commit's parents.
+          fetch-depth: 0
+      - if: github.event_name == 'workflow_dispatch'
+        uses: ./.github/actions/pull-request-head
+        with:
+          pr-number: ${{ inputs.pr_number }}
+          head-sha: ${{ inputs.head_sha }}
+      - uses: ./.github/actions/setup-project
+      - run: mypy app
+
+  tests:
+    name: pytest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      redis:
+        # The same image as docker-compose.yml.
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      TEST_DATABASE_ADMIN_URL: postgresql+asyncpg://postgres@localhost:5432/postgres
+      TEST_REDIS_URL: redis://localhost:6379/0
+      # Every skipped test fails the run, except the opt-in `live` tests (tests/skip_guard.py).
+      # LIVE_MODEL_TESTS is never set here, and no model key exists in CI.
+      FAIL_ON_SKIPPED_TESTS: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # Full history: a manual run merges a pull request's head into main, which
+          # needs their common ancestor, and every run reports the tested commit's parents.
+          fetch-depth: 0
+      - if: github.event_name == 'workflow_dispatch'
+        uses: ./.github/actions/pull-request-head
+        with:
+          pr-number: ${{ inputs.pr_number }}
+          head-sha: ${{ inputs.head_sha }}
+      - uses: ./.github/actions/setup-project
+      - uses: ./.github/actions/test-services
+      # Coverage of app/ per file in the log; the run fails below
+      # [tool.coverage.report] fail_under in pyproject.toml.
+      - name: pytest with coverage
+        run: pytest --cov --cov-report=term-missing
+      - name: Coverage summary
+        if: ${{ !cancelled() }}
+        run: |
+          if [ -f .coverage ]; then
+            coverage report --format=markdown --fail-under=0 >> "$GITHUB_STEP_SUMMARY"
+          fi

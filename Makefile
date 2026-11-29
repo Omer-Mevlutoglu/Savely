@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help install fmt lint typecheck test check run migrate up down
+.PHONY: help install fmt lint typecheck test coverage mutation check run migrate up down
 
 help: ## List the available commands
 	@grep -E '^[a-z]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
@@ -18,6 +18,12 @@ typecheck: ## Type-check the application code
 
 test: ## Run the tests
 	pytest
+
+coverage: ## Run the tests with coverage of app/, as CI does (fails below the minimum)
+	pytest --cov --cov-report=term-missing
+
+mutation: ## Mutation-test all of app/ with mutmut (slow; see docs/development.md)
+	mutmut run
 
 check: ## Run every check that must pass before asking for a push
 	ruff format --check .

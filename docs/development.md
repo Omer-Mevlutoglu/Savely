@@ -105,8 +105,11 @@ make check
 | `make lint` | `ruff check .` |
 | `make typecheck` | `mypy app` |
 | `make test` | `pytest` |
+| `make coverage` | `pytest` with the coverage report of `app/`, as CI runs it |
 
 Tests never call external services.
+
+A test that needs Postgres, Redis or ffmpeg is skipped when it is missing. Locally that is a convenience; in CI it would hide tests, so CI sets `FAIL_ON_SKIPPED_TESTS=1` and every skip except a `live` test fails the run (see [Continuous integration](#continuous-integration)).
 
 Two tests run the real `ffmpeg` and `ffprobe` on a clip they generate. They are **skipped** when the programs are not installed, and pytest lists them with the reason. Every other pipeline test uses a stand-in for them.
 
@@ -131,6 +134,131 @@ TEST_REDIS_URL=redis://localhost:6379/0 make test
 ```
 
 The tests use new random ids for every user and job, so they never touch each other's keys, and keys they leave expire. Use a Redis that holds nothing else: one test reads every key to check that "delete my data" erased a user's texts. No worker should be reading that Redis while the tests run. Both variables can be set in the same run.
+
+## Continuous integration
+
+GitHub Actions runs the same checks on every pull request to `main` and every push to `main`, on a machine nobody controls (decision record [0019](decisions/0019-ci-checks.md)). There are three workflows in `.github/workflows/`:
+
+| Workflow | Check name | What it does | Blocks a merge? |
+|---|---|---|---|
+| `CI` (`ci.yml`) | `ruff format` | `ruff format --check .` | When required |
+| | `ruff check` | `ruff check .` | When required |
+| | `mypy` | `mypy app` | When required |
+| | `pytest` | `pytest --cov --cov-report=term-missing` with Postgres, Redis and ffmpeg | When required |
+| `PR title` (`pr-title.yml`) | `PR title` | The title starts with `feat:`, `fix:`, `docs:`, `test:`, `refactor:` or `chore:` (a scope like `fix(search):` and `!` are allowed) | When required |
+| `Mutation testing` (`mutation.yml`) | `mutation (changed files)` | Mutates the pull request's changed files under `app/` | No, report-only |
+| | `mutation (all of app)` | Mutates all of `app/`, every Monday and by hand | No, report-only |
+
+Which checks block a merge is set in the repository's branch protection, by the owner. The names to require are the five above them: `ruff format`, `ruff check`, `mypy`, `pytest` and `PR title`.
+
+No workflow has a secret, a model key or `.env`. `LIVE_MODEL_TESTS` is never set, and the live tests skip themselves whenever `CI` is set. Each workflow may only read the repository, and each job has a time limit.
+
+### The pytest check
+
+The job builds `docker/postgres` (Postgres 16 with PostGIS and pgvector, the image `docker compose` uses), starts Redis 7 and installs ffmpeg, then runs the whole suite with:
+
+```bash
+TEST_DATABASE_ADMIN_URL=postgresql+asyncpg://postgres@localhost:5432/postgres
+TEST_REDIS_URL=redis://localhost:6379/0
+FAIL_ON_SKIPPED_TESTS=1
+```
+
+With `FAIL_ON_SKIPPED_TESTS=1`, a skipped test is reported as a failure (an `ERROR` when it skipped in a fixture or a `skipif`) that repeats the skip reason, for example `TEST_DATABASE_ADMIN_URL is not set, so tests that need Postgres are skipped`. Only tests marked `live` may skip. `tests/skip_guard.py` does this; the variable has no effect unless it is exactly `1`.
+
+**Coverage.** The log lists the coverage of every file in `app/` (statements, branches and the missing lines), and the job summary shows the same table. Coverage counts lines and branches. The run fails if the total is below `fail_under` in `pyproject.toml` (`[tool.coverage.report]`). The minimum was set just below the coverage measured on `main` when CI was added; raise it when coverage grows, never lower it to let a change pass.
+
+### What a run tested
+
+Every job of both workflows starts its log and its summary with a **Revision under test** table (`scripts/ci/describe_revision.py`):
+
+- the event that started the run (`pull_request`, `push`, `workflow_dispatch`, `schedule`);
+- the tested commit. For a pull request this is GitHub's merge of the pull request into `main`, not the pull request's head;
+- its parents: first `main`, second the pull request's head;
+- where CI's own files came from (the workflows and `.github/actions/`, `scripts/ci/`, the skip guard, `tests/conftest.py` and `pyproject.toml`): `main`, plus any change the merged head makes to them, listed by name;
+- the coverage minimum and whether `tests/conftest.py` loads the skip guard, both read from the tested tree.
+
+A run is a result for a pull request only when its second parent is that pull request's head.
+
+### Run CI on an existing pull request
+
+A pull request's own CI runs start when it is opened, reopened or pushed to. A pull request opened before CI existed has had none, and its branch has neither the workflows nor CI's test setup. Merging the CI change into `main` does not start runs for it. Both routes below test the pull request's approved head merged into `main`, so its code runs with `main`'s workflows, skip guard and coverage minimum. Neither changes the head. Each is an action on GitHub, so it needs the owner's go-ahead.
+
+**Route 1: close and reopen (preferred).** Reopening sends the `reopened` event, which `ci.yml`, `pr-title.yml` and `mutation.yml` all listen to. The runs show as checks on the pull request, so they count for branch protection. GitHub runs the workflow files of its test merge commit, which are `main`'s once that commit is built on a `main` that has CI. So check that first:
+
+```bash
+R=muhammederbay10/Savely; N=31; HEAD=b52c7d743f3937dfc33c85ec35abf3805fb9adc2
+# Before: the head is the approved one, and main has the CI workflow
+git ls-remote https://github.com/$R.git refs/heads/main "refs/pull/$N/head"     # refs/pull/N/head = $HEAD
+MAIN=$(git ls-remote https://github.com/$R.git refs/heads/main | cut -f1)
+gh api "repos/$R/contents/.github/workflows/ci.yml?ref=$MAIN" --jq .path
+# GitHub's test merge is built on that main (repeat until mergeable is true and the parents match)
+gh api repos/$R/pulls/$N --jq '{head: .head.sha, mergeable, merge: .merge_commit_sha}'
+gh api repos/$R/commits/<merge_commit_sha> --jq '[.parents[].sha]'              # [$MAIN, $HEAD]
+# Trigger
+gh pr close $N --repo $R && gh pr reopen $N --repo $R
+# After: the head is unchanged, and the runs for it, with their event and links
+gh pr view $N --repo $R --json headRefOid --jq .headRefOid                       # $HEAD
+gh run list --repo $R --event pull_request --commit $HEAD \
+  --json databaseId,workflowName,event,headSha,status,conclusion,url
+# What each job tested: the parents must be $MAIN (or a later main) and $HEAD
+gh run view <run id> --repo $R --log | grep -A 10 "### Revision under test"
+```
+
+If `mergeable` is `false`, the head conflicts with `main`. It then can't be tested without a new head.
+
+**Route 2: a manual run.** This one needs no pull-request event. Start CI on `main` with the pull request's number and its full head SHA:
+
+```bash
+gh workflow run ci.yml --repo $R --ref main -f pr_number=$N -f head_sha=$HEAD
+gh run list --repo $R --workflow ci.yml --event workflow_dispatch --limit 3 \
+  --json databaseId,displayTitle,headSha,conclusion,url     # "CI for pull request #N at <SHA>"
+```
+
+Each of the four jobs then does this (`scripts/ci/pull_request_head.py`):
+
+1. It stops unless the run started on `main` and `refs/pull/N/head` is exactly the given SHA, so a head that moved after approval is never tested in its place.
+2. It merges that head into `main` with no-fast-forward, in the job only, never pushed. The merge has fixed authors and dates, so all four jobs test the same commit.
+3. It stops if the head is already part of `main`, so a run of `main` is never reported as a run of the pull request. It also stops if the head conflicts with `main`.
+
+The revision table then shows the merge, as in route 1. The run's `headSha` is `main`'s commit, not the pull request's head: the pull request's head is the table's second parent. A manual run appears under Actions, not as checks on the pull request, so it doesn't count for branch protection.
+
+### Reading a mutation report
+
+Mutation testing checks that the tests would notice a bug. mutmut makes one small change at a time to the code in `app/` (a mutant), for example `<` becomes `<=`, `and` becomes `or`, or a string or number changes, then runs the tests that reach that function. If a test fails, the mutant is **killed**: good. If every test still passes, the mutant **survived**: no test checks that behaviour. Migrations are not mutated, because Alembic runs them in a separate process.
+
+On a pull request, the `mutation (changed files)` job mutates only the Python files under `app/` that the pull request adds or changes. It stops after 25 minutes and reports what it reached. It never fails because of survivors. A changed file of declarations only (a content type's schema, for example) has nothing mutmut can change, and the report says "No mutants to report". The job fails only when mutmut itself cannot run, for example because the unchanged code fails a test (`scripts/ci/mutate_changed_files.py`). The weekly run mutates all of `app/` for up to 5 hours.
+
+Open the run's **Summary** to read the report:
+
+- **Mutation score**: the share of tested mutants that were caught (killed, timed out or caught by the type checker).
+- **Status counts**: `survived` and `no tests` (no test even runs that function) are the gaps; `not checked` means the run stopped before it reached them.
+- **Weakest-tested modules**: modules with the most missed mutants.
+- **Surviving mutants**: the first 30 as diffs. Each diff shows the line that was changed and how.
+
+The artifact (`mutation-report-…`) has every result (`results.txt`), every survivor's diff (`survivors.diff`) and mutmut's totals (`mutmut-cicd-stats.json`).
+
+Not every survivor is a gap. A mutant that changes nothing a caller could notice (an **equivalent mutant**, for example a log message's wording or a default that is always overridden) cannot be killed. For a real gap, write a test that fails on the mutant and passes on the original code.
+
+### Run the same checks locally
+
+The CI test job, with your own database and Redis (see [Database tests](#database-tests) and [Redis tests](#redis-tests)), and ffmpeg installed:
+
+```bash
+make check                      # the four checks
+TEST_DATABASE_ADMIN_URL=postgresql+asyncpg://savely:change-me@localhost:5432/postgres \
+TEST_REDIS_URL=redis://localhost:6379/0 FAIL_ON_SKIPPED_TESTS=1 make coverage
+```
+
+Mutation testing on your machine, with the same two variables set (`make mutation` is all of `app/` and takes hours):
+
+```bash
+mutmut run "app.types.registry.x*"    # one module: its functions and methods
+mutmut results                        # every mutant that was not killed
+mutmut show "<mutant name>"           # the diff of one mutant
+mutmut browse                         # an interactive browser of the results
+```
+
+mutmut works in a copy of the code in `mutants/` (git-ignored) and starts with one full test run to learn which tests reach which function. Like `pytest`, it is a test run: one at a time on a shared machine. Delete `mutants/` to start again.
 
 ## Instagram webhook
 
@@ -803,11 +931,15 @@ app/
     migrations/       # Alembic environment and revisions
 alembic.ini           # Alembic configuration
 scripts/spikes/       # reproducible experiments behind decision records (see its README)
+scripts/ci/           # helpers the CI workflows run: the mutation report, a pull request's head
 tests/                # pytest suite, in folders that mirror app/
 docker/postgres/      # Postgres 16 image with PostGIS and pgvector
 docker-compose.yml    # local stack: db, redis, api, worker, chat_worker
 Dockerfile            # the image of the API and the workers
-Makefile              # install, fmt, lint, typecheck, test, check, run, migrate, up, down
+Makefile              # install, fmt, lint, typecheck, test, coverage, mutation, check, run, migrate, up, down
+.github/
+  workflows/          # CI checks, PR title check and mutation testing (see "Continuous integration")
+  actions/            # shared steps: set up the project, start the test services, report mutants, test a pull request's head
 README.md             # product front page for visitors
 assets/               # the logo
 docs/

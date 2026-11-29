@@ -1,0 +1,22 @@
+name: Set up the project
+description: Installs Python 3.12 and the project with its development tools, as `make install` does.
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Python 3.12
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: "3.12"
+        cache: pip
+        cache-dependency-path: pyproject.toml
+
+    - name: Install the project and its development tools
+      shell: bash
+      run: python -m pip install --editable ".[dev]"
+
+    # Every job states what it tests: the commit, its parents, and the CI configuration
+    # (workflows, skip guard, coverage minimum) in that tree. scripts/ci/describe_revision.py
+    - name: Describe the revision under test
+      shell: bash
+      run: python -m scripts.ci.describe_revision --event "$GITHUB_EVENT_NAME" | tee -a "$GITHUB_STEP_SUMMARY"
