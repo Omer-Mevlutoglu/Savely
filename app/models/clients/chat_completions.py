@@ -222,6 +222,7 @@ class ChatCompletionsGenerator(Generator):
                 model=self._call.model,
                 expected_provider=pin.name,
                 actual_provider=error.actual_provider,
+                actual_model=error.actual_model,
                 problem=error.problem,
             ) from error
 
