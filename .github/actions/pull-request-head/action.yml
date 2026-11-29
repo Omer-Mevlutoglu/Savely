@@ -1,0 +1,27 @@
+name: Test a pull request at its approved head
+description: >
+  For a manual CI run on main: stops unless the pull request's head is the approved
+  SHA, then merges it into the checked-out main (never pushed) and writes the
+  revision under test to the job summary. See scripts/ci/pull_request_head.py.
+
+inputs:
+  pr-number:
+    description: The pull request number.
+    required: true
+  head-sha:
+    description: The approved full head SHA.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Merge the approved head into main
+      shell: bash
+      env:
+        PR_NUMBER: ${{ inputs.pr-number }}
+        HEAD_SHA: ${{ inputs.head-sha }}
+      run: |
+        python3 -m scripts.ci.pull_request_head \
+          --pr "$PR_NUMBER" --head "$HEAD_SHA" --ref "$GITHUB_REF" \
+          | tee -a "$GITHUB_STEP_SUMMARY"
+        git log -1 --format='Testing %H (parents %P)'

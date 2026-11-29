@@ -167,6 +167,25 @@ With `FAIL_ON_SKIPPED_TESTS=1`, a skipped test is reported as a failure (an `ERR
 
 **Coverage.** The log lists the coverage of every file in `app/` (statements, branches and the missing lines), and the job summary shows the same table. Coverage counts lines and branches. The run fails if the total is below `fail_under` in `pyproject.toml` (`[tool.coverage.report]`). The minimum was set just below the coverage measured on `main` when CI was added; raise it when coverage grows, never lower it to let a change pass.
 
+### Run CI on an existing pull request
+
+A pull request's own CI runs start when it is opened, reopened or pushed to. A pull request opened before CI existed has none, and its branch has neither the workflows nor CI's test setup (the skip guard, the coverage settings). To test it at its approved head without pushing to it, start CI by hand on `main` with the pull request's number and its full head SHA:
+
+```bash
+gh workflow run ci.yml --repo muhammederbay10/Savely --ref main \
+  -f pr_number=31 -f head_sha=b52c7d743f3937dfc33c85ec35abf3805fb9adc2
+gh run list --repo muhammederbay10/Savely --workflow ci.yml --event workflow_dispatch --limit 3
+```
+
+You can also use Actions → CI → Run workflow. The run is named `CI for pull request #31 at <SHA>`. Each of the four jobs then does this (`scripts/ci/pull_request_head.py`):
+
+1. It stops unless the run started on `main` and `refs/pull/31/head` is exactly the given SHA. A head that moved after approval is never tested in its place.
+2. It merges that head into `main` with no-fast-forward, in the job only, never pushed. This is what a pull request's own run tests, so the pull request's code runs with `main`'s workflows, skip guard and coverage minimum. The merge commit has fixed authors and dates, so all four jobs test the same commit.
+3. It stops if the head is already part of `main`, so a run of `main` is never reported as a run of the pull request. It also stops if the head conflicts with `main`. Then the pull request needs `main` merged into it first, which changes its head.
+4. It writes the revision under test to each job's summary: the approved head, the `main` commit and the tested merge commit.
+
+Such a run appears under Actions, not as checks on the pull request, so it doesn't satisfy required checks. The pull request gets its own checks the next time it is pushed to or reopened. The pull request title check runs when the title is edited.
+
 ### Reading a mutation report
 
 Mutation testing checks that the tests would notice a bug. mutmut makes one small change at a time to the code in `app/` (a mutant), for example `<` becomes `<=`, `and` becomes `or`, or a string or number changes, then runs the tests that reach that function. If a test fails, the mutant is **killed**: good. If every test still passes, the mutant **survived**: no test checks that behaviour. Migrations are not mutated, because Alembic runs them in a separate process.
@@ -876,7 +895,7 @@ app/
     migrations/       # Alembic environment and revisions
 alembic.ini           # Alembic configuration
 scripts/spikes/       # reproducible experiments behind decision records (see its README)
-scripts/ci/           # helpers the CI workflows run: the mutation report
+scripts/ci/           # helpers the CI workflows run: the mutation report, a pull request's head
 tests/                # pytest suite, in folders that mirror app/
 docker/postgres/      # Postgres 16 image with PostGIS and pgvector
 docker-compose.yml    # local stack: db, redis, api, worker, chat_worker
@@ -884,7 +903,7 @@ Dockerfile            # the image of the API and the workers
 Makefile              # install, fmt, lint, typecheck, test, coverage, mutation, check, run, migrate, up, down
 .github/
   workflows/          # CI checks, PR title check and mutation testing (see "Continuous integration")
-  actions/            # steps the workflows share: set up the project, start the test services, report mutants
+  actions/            # shared steps: set up the project, start the test services, report mutants, test a pull request's head
 README.md             # product front page for visitors
 assets/               # the logo
 docs/
