@@ -1,4 +1,7 @@
-"""The live dated model pin check never runs in CI or without the opt-in and a key (SAV-50).
+"""The live dated model pin check is gated and keeps only anonymized evidence (SAV-50).
+
+It never runs in CI or without the opt-in and a key, and its evidence holds
+routing ids and statuses only.
 
 Offline: the live module is run in this pytest process with `pytester`, with
 building model clients and sending HTTP replaced by stubs that record any use.
@@ -6,6 +9,7 @@ Nothing here calls a model or any other external service, and the key is
 synthetic.
 """
 
+import json
 import sys
 from collections.abc import Iterator
 from pathlib import Path
@@ -16,10 +20,13 @@ import pytest
 import app.models.factory
 from tests.live.test_dated_model_pin_live import (
     ENV_EXAMPLE,
+    anonymized_exchange,
     env_example_model_settings,
     env_example_values,
+    evidence_document,
     live_run_blocker,
 )
+from tests.models.support import load_fixture
 
 pytest_plugins = ["pytester"]
 
@@ -147,3 +154,65 @@ def test_the_check_uses_the_text_model_and_pin_of_env_example_over_the_environme
     assert settings.text_model_provider == values["TEXT_MODEL_PROVIDER"]
     assert settings.text_model_provider_name == values["TEXT_MODEL_PROVIDER_NAME"]
     assert settings.openrouter_api_key.get_secret_value() == SYNTHETIC_KEY
+
+
+CHAT_PATH = "/api/v1/chat/completions"
+RECORD_PATH = "/api/v1/model/deepseek/deepseek-v4.1-flash"
+
+
+def test_evidence_of_a_chat_completion_keeps_only_routing_fields() -> None:
+    body = load_fixture("dated_model/chat_completion_dated_model.json")
+
+    exchange = anonymized_exchange("POST", CHAT_PATH, 200, body)
+
+    assert set(exchange) == {"method", "path", "status", "model", "object", "openrouter_metadata"}
+    metadata = exchange["openrouter_metadata"]
+    assert isinstance(metadata, dict)
+    assert set(metadata) == {"requested", "strategy", "summary", "attempt", "endpoints", "attempts"}
+    assert metadata["endpoints"] == {
+        "available": body["openrouter_metadata"]["endpoints"]["available"]
+    }
+    assert metadata["attempts"] == body["openrouter_metadata"]["attempts"]
+    text = json.dumps(exchange)
+    for dropped in ("Example Roasters", "gen-synthetic", "usage", "choices", "region", "is_byok"):
+        assert dropped not in text
+
+
+def test_evidence_of_a_model_record_keeps_only_its_id_and_canonical_slug() -> None:
+    body = load_fixture("dated_model/model_record.json")
+
+    exchange = anonymized_exchange("GET", RECORD_PATH, 200, body)
+
+    assert exchange == {
+        "method": "GET",
+        "path": RECORD_PATH,
+        "status": 200,
+        "data": {
+            "id": "deepseek/deepseek-v4.1-flash",
+            "canonical_slug": "deepseek/deepseek-v4.1-flash-20260910",
+        },
+    }
+
+
+def test_evidence_of_an_unreadable_answer_keeps_only_its_status() -> None:
+    assert anonymized_exchange("POST", CHAT_PATH, 502, None) == {
+        "method": "POST",
+        "path": CHAT_PATH,
+        "status": 502,
+    }
+
+
+def test_the_evidence_document_names_its_provenance_and_holds_no_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("OPENROUTER_API_KEY", SYNTHETIC_KEY)
+    values = env_example_values()
+
+    document = evidence_document(values, [], "passed", "0" * 40)
+
+    provenance = document["provenance"]
+    assert isinstance(provenance, dict)
+    assert provenance["tested_commit"] == "0" * 40
+    assert provenance["configured_model"] == values["TEXT_MODEL"]
+    assert provenance["language"] == "en"
+    assert SYNTHETIC_KEY not in json.dumps(document)

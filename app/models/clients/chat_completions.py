@@ -20,7 +20,12 @@ it selected, and which it tried (`app.models.openrouter.routing`).
 A pin is enforced twice. The request forbids every other provider, and the
 reply's routing metadata must prove that the pinned provider, and only it,
 handled the call. A reply without that proof is discarded with
-`ProviderPinViolationError`. The top-level `provider` field is not part of
+`ProviderPinViolationError`. The served model may be named by the configured id
+or by the dated id OpenRouter's model record links to it (`canonical_slug`,
+SAV-50). That record is read only when a reply names another model, through
+`app.models.openrouter.catalog`, and read again once if the kept link does not
+match, in case OpenRouter moved the model to a newer snapshot. If it cannot be
+read, the reply is discarded. The top-level `provider` field is not part of
 OpenRouter's documented chat completion response, so it is never accepted as
 proof; it only counts against a reply that it contradicts.
 
@@ -49,6 +54,7 @@ from app.models.errors import (
     ProviderRouteUnavailableError,
     SchemaOutputError,
 )
+from app.models.openrouter.catalog import ModelCatalog, ModelRecordError
 from app.models.openrouter.routing import (
     ROUTING_METADATA_ENABLED,
     ROUTING_METADATA_HEADER,
@@ -100,6 +106,7 @@ class ChatCompletionsGenerator(Generator):
         model: str,
         timeout_seconds: float,
         provider_pin: ProviderPin | None = None,
+        model_catalog: ModelCatalog | None = None,
     ) -> None:
         """Create the client.
 
@@ -109,7 +116,14 @@ class ChatCompletionsGenerator(Generator):
             model: The model's id.
             timeout_seconds: How long one attempt may take.
             provider_pin: When set, the only provider that may serve the model.
+            model_catalog: Where a pinned model's dated id is looked up. Given
+                exactly when `provider_pin` is.
+
+        Raises:
+            ValueError: If only one of `provider_pin` and `model_catalog` is given.
         """
+        if (provider_pin is None) != (model_catalog is None):
+            raise ValueError("provider_pin and model_catalog must be given together")
         self._transport = transport
         self._call = ModelCall(
             operation=_OPERATION,
@@ -119,6 +133,7 @@ class ChatCompletionsGenerator(Generator):
             headers={ROUTING_METADATA_HEADER: ROUTING_METADATA_ENABLED},
         )
         self._provider_pin = provider_pin
+        self._model_catalog = model_catalog
 
     async def generate(self, request: GenerationRequest) -> GenerationResult:
         """Produce the next reply of a conversation.
@@ -140,7 +155,7 @@ class ChatCompletionsGenerator(Generator):
             ModelError: The call failed in another way.
         """
         body = await self._post(self._payload(request))
-        provider = self._serving_provider(body)
+        provider = await self._serving_provider(body)
         choice = self._first_choice(body)
         message = object_or_none(choice.get("message"))
         if message is None:
@@ -210,21 +225,63 @@ class ChatCompletionsGenerator(Generator):
                 status=error.status,
             ) from error
 
-    def _serving_provider(self, body: JsonObject) -> str | None:
+    async def _serving_provider(self, body: JsonObject) -> str | None:
         pin = self._provider_pin
-        if pin is None:
+        catalog = self._model_catalog
+        if pin is None or catalog is None:
             return selected_provider(body)
+        outcome = self._route(body, pin, None)
+        # Only a reply that names another model needs the model record: first
+        # the kept link, then a fresh read in case the snapshot moved.
+        for refresh in (False, True):
+            if not isinstance(outcome, RouteEvidenceError) or outcome.actual_model is None:
+                break
+            dated_id = await self._dated_id(catalog, pin, outcome, refresh=refresh)
+            outcome = self._route(body, pin, dated_id)
+        if isinstance(outcome, RouteEvidenceError):
+            raise self._pin_violation(pin, outcome) from outcome
+        return outcome
+
+    def _route(
+        self, body: JsonObject, pin: ProviderPin, dated_id: str | None
+    ) -> str | RouteEvidenceError:
+        models = {self._call.model} if dated_id is None else {self._call.model, dated_id}
         try:
-            return verify_pinned_route(body, provider_name=pin.name, model=self._call.model)
+            return verify_pinned_route(body, provider_name=pin.name, models=models)
         except RouteEvidenceError as error:
-            raise ProviderPinViolationError(
-                operation=_OPERATION,
-                model=self._call.model,
-                expected_provider=pin.name,
-                actual_provider=error.actual_provider,
-                actual_model=error.actual_model,
-                problem=error.problem,
+            return error
+
+    async def _dated_id(
+        self,
+        catalog: ModelCatalog,
+        pin: ProviderPin,
+        mismatch: RouteEvidenceError,
+        *,
+        refresh: bool,
+    ) -> str | None:
+        try:
+            return await catalog.dated_id(self._call.model, refresh=refresh)
+        except ModelRecordError as error:
+            raise self._pin_violation(
+                pin,
+                RouteEvidenceError(
+                    "the reply names another model, and OpenRouter's model record that "
+                    f"would link it to the configured id is unavailable: {error.problem}",
+                    actual_model=mismatch.actual_model,
+                ),
             ) from error
+
+    def _pin_violation(
+        self, pin: ProviderPin, error: RouteEvidenceError
+    ) -> ProviderPinViolationError:
+        return ProviderPinViolationError(
+            operation=_OPERATION,
+            model=self._call.model,
+            expected_provider=pin.name,
+            actual_provider=error.actual_provider,
+            actual_model=error.actual_model,
+            problem=error.problem,
+        )
 
     def _first_choice(self, body: JsonObject) -> JsonObject:
         choices = list_or_none(body.get("choices")) or []

@@ -25,14 +25,11 @@ attempt history, so those are what the pin is checked against.
 
 **Dated model ids.** OpenRouter can name the model that served a request by
 its dated id, `deepseek/deepseek-v4.1-flash-20260910`, when the request asked
-for `deepseek/deepseek-v4.1-flash` (SAV-50). Its models API calls the dated
-form a model's `canonical_slug`, "the permanent canonical reference for the
-underlying model checkpoint", and every example there ends in `-YYYYMMDD`
-(docs read 28 Nov 2026). The chat completion itself carries no field that
-links the two, so `serves_configured_model` accepts exactly the configured id
-plus `-` and eight ASCII digits that form a real calendar date. A configured
-id that already ends in such a date is compared exactly. Decision record 0010
-has the details.
+for `deepseek/deepseek-v4.1-flash` (SAV-50). The chat completion carries no
+field that links the two; OpenRouter's model record does (`canonical_slug`,
+read by `app.models.openrouter.catalog`). So the check takes the set of ids
+that name the configured model, and the caller decides what is in it: the
+configured id, plus the dated id its model record links to it.
 
 `verify_pinned_route` checks a reply against a pin and fails closed: missing,
 malformed, ambiguous or contradictory evidence is a `RouteEvidenceError`, never
@@ -40,9 +37,8 @@ a pass. `selected_provider` reads the same evidence leniently, for models that
 are not pinned and only report the provider for the record.
 """
 
-import re
+from collections.abc import Collection
 from dataclasses import dataclass
-from datetime import date
 from http import HTTPStatus
 
 from app.models.openrouter.wire import JsonObject, list_or_none, object_or_none, string_or_none
@@ -52,10 +48,6 @@ ROUTING_METADATA_ENABLED = "enabled"
 
 _METADATA_FIELD = "openrouter_metadata"
 _FIRST_ATTEMPT = 1
-# OpenRouter's dated ids end in `-YYYYMMDD`. ASCII digits only: `\d` would also
-# match other scripts' digits.
-_DATE_SUFFIX_SEPARATOR = "-"
-_DATE_SUFFIX = re.compile(r"(?P<year>[0-9]{4})(?P<month>[0-9]{2})(?P<day>[0-9]{2})")
 
 
 class RouteEvidenceError(Exception):
@@ -101,18 +93,18 @@ class _Attempt:
     status: int
 
 
-def verify_pinned_route(body: JsonObject, *, provider_name: str, model: str) -> str:
+def verify_pinned_route(body: JsonObject, *, provider_name: str, models: Collection[str]) -> str:
     """Check that the pinned provider, and only it, handled a reply.
 
     Every one of these must hold:
 
     - the reply carries routing metadata;
     - exactly one endpoint is selected, and it is the pinned provider serving
-      the configured model (`serves_configured_model`);
+      one of `models`;
     - the attempt number is a JSON integer of 1 or more;
-    - every attempt in the history was made to the pinned provider and the
-      configured model (`serves_configured_model`). A failed attempt elsewhere
-      still means the request was sent elsewhere;
+    - every attempt in the history was made to the pinned provider and one of
+      `models`. A failed attempt elsewhere still means the request was sent
+      elsewhere;
     - after more than one attempt, the history is complete: one entry per
       attempt, the last one successful. Without it the earlier attempts are
       unidentified, so the routing is not proven;
@@ -124,7 +116,8 @@ def verify_pinned_route(body: JsonObject, *, provider_name: str, model: str) -> 
     Args:
         body: The chat completion response.
         provider_name: The pinned provider's name, compared without regard to case.
-        model: The configured model id, compared with `serves_configured_model`.
+        models: The ids that name the configured model, compared exactly: the
+            configured id, and the dated id OpenRouter links to it, if any.
 
     Returns:
         The provider name as the selected endpoint reports it.
@@ -146,11 +139,11 @@ def verify_pinned_route(body: JsonObject, *, provider_name: str, model: str) -> 
     served_by = selected[0]
     if not _same_provider(served_by.provider, provider_name):
         raise RouteEvidenceError("another provider served the reply", served_by.provider)
-    if not serves_configured_model(served_by.model, model):
+    if served_by.model not in models:
         raise RouteEvidenceError(
             "the selected endpoint serves another model", actual_model=served_by.model
         )
-    _verify_attempt_history(metadata, provider_name=provider_name, model=model)
+    _verify_attempt_history(metadata, provider_name=provider_name, models=models)
     top_level_provider = body.get("provider")
     if top_level_provider is not None and not (
         isinstance(top_level_provider, str) and _same_provider(top_level_provider, provider_name)
@@ -160,30 +153,6 @@ def verify_pinned_route(body: JsonObject, *, provider_name: str, model: str) -> 
             string_or_none(top_level_provider),
         )
     return served_by.provider
-
-
-def serves_configured_model(reported: str, configured: str) -> bool:
-    """Return whether a model id in routing metadata names the configured model.
-
-    It does when it is the configured id itself, or, for an undated configured
-    id, that id plus `-YYYYMMDD` with a real calendar date: OpenRouter's dated
-    id of the same model. Nothing else matches: not another suffix (`-pro`),
-    not another date format, not another letter case, and for a configured id
-    that is already dated, not another date.
-
-    Args:
-        reported: The model id the routing metadata names.
-        configured: The configured model id.
-
-    Returns:
-        Whether the reported id is the configured model.
-    """
-    if reported == configured:
-        return True
-    if _has_date_suffix(configured):
-        return False
-    undated, separator, suffix = reported.rpartition(_DATE_SUFFIX_SEPARATOR)
-    return bool(separator) and undated == configured and _is_calendar_date(suffix)
 
 
 def selected_provider(body: JsonObject) -> str | None:
@@ -225,13 +194,15 @@ def _endpoint(raw_endpoint: object) -> _Endpoint:
     return _Endpoint(provider=provider, model=model, selected=selected)
 
 
-def _verify_attempt_history(metadata: JsonObject, *, provider_name: str, model: str) -> None:
+def _verify_attempt_history(
+    metadata: JsonObject, *, provider_name: str, models: Collection[str]
+) -> None:
     attempt_number = _attempt_number(metadata)
     attempts = _attempts(metadata)
     for attempt in attempts:
         if not _same_provider(attempt.provider, provider_name):
             raise RouteEvidenceError("the router tried another provider", attempt.provider)
-        if not serves_configured_model(attempt.model, model):
+        if attempt.model not in models:
             raise RouteEvidenceError("the router tried another model", actual_model=attempt.model)
     if attempt_number == _FIRST_ATTEMPT and not attempts:
         # One attempt, and it is the selected endpoint: nothing else was called.
@@ -274,22 +245,6 @@ def _attempt(raw_attempt: object) -> _Attempt:
     if provider is None or model is None or isinstance(status, bool) or not isinstance(status, int):
         raise RouteEvidenceError("an attempt in the routing metadata is malformed")
     return _Attempt(provider=provider, model=model, status=status)
-
-
-def _has_date_suffix(model: str) -> bool:
-    _, separator, suffix = model.rpartition(_DATE_SUFFIX_SEPARATOR)
-    return bool(separator) and _is_calendar_date(suffix)
-
-
-def _is_calendar_date(text: str) -> bool:
-    parts = _DATE_SUFFIX.fullmatch(text)
-    if parts is None:
-        return False
-    try:
-        date(int(parts["year"]), int(parts["month"]), int(parts["day"]))
-    except ValueError:
-        return False
-    return True
 
 
 def _same_provider(reported: str, pinned: str) -> bool:

@@ -9,9 +9,19 @@ a failure. The key, URLs, timeouts and retries come from the environment.
 
 It sends one invented caption, needs no database and costs a fraction of a
 cent. The place in the caption is invented, so the extraction names an entity
-and no escalation runs: exactly one text-model call. It logs one
-`dated_model_pin_evidence` line with the routing metadata's model and provider
-ids only, never the reply's content.
+and no escalation runs: exactly one text-model call. If the reply names the
+dated id, the client also reads the model's public record
+(`GET /api/v1/model/{id}`) once, to check its `canonical_slug`.
+
+Evidence: one `dated_model_pin_evidence` log line, and, when
+`LIVE_EVIDENCE_PATH` is set, the same JSON in that file. It holds the run's
+provenance (time, checked-out commit, case, language, configured model and
+pin) and, per OpenRouter answer, only routing ids and statuses: the chat
+completion's `model`, `object` and routing metadata (`requested`, `strategy`,
+`summary`, `attempt`, endpoints and attempts), and the model record's `id`
+and `canonical_slug`. Never the reply's content, usage or generation id, and
+never the key. `tests/fixtures/openrouter/dated_model/README.md` says how the
+recorded fixture is derived from it.
 
 It is skipped unless `LIVE_MODEL_TESTS=1` and `OPENROUTER_API_KEY` are set,
 and always skipped when `CI` is set; the skip is decided at import, before any
@@ -20,14 +30,18 @@ The owner runs it locally, outside agent worktrees, before the push
 (SAV-22, 24 Nov 2026 update). From the main checkout at the reviewed SHA:
 
     set -a; source .env; set +a
-    LIVE_MODEL_TESTS=1 pytest tests/live/test_dated_model_pin_live.py -v --log-cli-level=INFO
+    LIVE_MODEL_TESTS=1 LIVE_EVIDENCE_PATH=$HOME/sav-50-live-evidence.json \
+      pytest tests/live/test_dated_model_pin_live.py -v --log-cli-level=INFO
 """
 
+import asyncio
 import json
 import logging
 import os
+import subprocess
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final
 
@@ -36,6 +50,7 @@ import pytest
 
 from app.config.models import ModelSettings
 from app.models.base import GenerationRequest, GenerationResult, Generator
+from app.models.errors import ModelError
 from app.models.factory import ModelClients, build_model_clients, open_http_client
 from app.pipeline.media.storage import LocalMediaStore
 from app.pipeline.prompts import PIPELINE_PROMPTS
@@ -68,7 +83,8 @@ pytestmark = [
 
 logger = logging.getLogger(__name__)
 
-ENV_EXAMPLE: Final = Path(__file__).resolve().parents[2] / ".env.example"
+REPO_ROOT: Final = Path(__file__).resolve().parents[2]
+ENV_EXAMPLE: Final = REPO_ROOT / ".env.example"
 # The pin as a fresh setup configures it, and the extract step's own limits.
 SETTINGS_FROM_ENV_EXAMPLE: Final = (
     "TEXT_MODEL",
@@ -85,6 +101,12 @@ INVENTED_POST: Final = PostText(
 )
 NO_MEDIA: Final = StoredMedia.unavailable(UnavailableReason.NO_MEDIA_LINK)
 METADATA_FIELD: Final = "openrouter_metadata"
+KEPT_METADATA_FIELDS: Final = ("requested", "strategy", "summary", "attempt")
+MODEL_RECORD_PATH_PREFIX: Final = "/api/v1/model/"
+# Optional: where to write the evidence as JSON, outside any agent worktree.
+EVIDENCE_PATH_VARIABLE: Final = "LIVE_EVIDENCE_PATH"
+EVIDENCE_CASE: Final = "extract a place from an invented caption, no media"
+EVIDENCE_LANGUAGE: Final = "en"
 
 
 def env_example_values() -> dict[str, str]:
@@ -112,35 +134,65 @@ def env_example_model_settings() -> ModelSettings:
     )
 
 
-def routing_evidence(body: object) -> dict[str, object]:
-    """Keep only the routing metadata's ids and statuses: no content, no usage."""
-    metadata = body.get(METADATA_FIELD) if isinstance(body, dict) else None
-    if not isinstance(metadata, dict):
-        return {"routing_metadata": None}
+def anonymized_exchange(method: str, path: str, status: int, body: object) -> dict[str, object]:
+    """Keep only what a fixture needs from one OpenRouter answer, and nothing personal.
+
+    For a chat completion: the top-level `model` and `object`, and the routing
+    metadata's `requested`, `strategy`, `summary`, `attempt`, and each
+    endpoint's and attempt's provider, model and selected flag or status. For
+    a model record: its `id` and `canonical_slug`. Never the reply's choices,
+    usage, generation id or any other field.
+
+    Args:
+        method: The request's HTTP method.
+        path: The request's URL path, without query or host.
+        status: The answer's HTTP status.
+        body: The answer's parsed JSON, or `None`.
+
+    Returns:
+        The kept fields.
+    """
+    exchange: dict[str, object] = {"method": method, "path": path, "status": status}
+    if not isinstance(body, dict):
+        return exchange
+    if path.startswith(MODEL_RECORD_PATH_PREFIX):
+        record = body.get("data")
+        if isinstance(record, dict):
+            exchange["data"] = {key: record.get(key) for key in ("id", "canonical_slug")}
+        return exchange
+    exchange.update({key: body.get(key) for key in ("model", "object")})
+    metadata = body.get(METADATA_FIELD)
+    if isinstance(metadata, dict):
+        exchange[METADATA_FIELD] = _anonymized_metadata(metadata)
+    return exchange
+
+
+def _anonymized_metadata(metadata: dict[str, object]) -> dict[str, object]:
     endpoints = metadata.get("endpoints")
     available = endpoints.get("available") if isinstance(endpoints, dict) else None
     attempts = metadata.get("attempts")
-    return {
-        "requested": metadata.get("requested"),
-        "attempt": metadata.get("attempt"),
-        "endpoints": [
+    kept: dict[str, object] = {key: metadata.get(key) for key in KEPT_METADATA_FIELDS}
+    kept["endpoints"] = {
+        "available": [
             {key: entry.get(key) for key in ("provider", "model", "selected")}
             for entry in (available if isinstance(available, list) else [])
             if isinstance(entry, dict)
-        ],
-        "attempts": [
-            {key: entry.get(key) for key in ("provider", "model", "status")}
-            for entry in (attempts if isinstance(attempts, list) else [])
-            if isinstance(entry, dict)
-        ],
+        ]
     }
+    if isinstance(attempts, list):
+        kept["attempts"] = [
+            {key: entry.get(key) for key in ("provider", "model", "status")}
+            for entry in attempts
+            if isinstance(entry, dict)
+        ]
+    return kept
 
 
 @dataclass
 class RoutingRecorder:
-    """An HTTP response hook that keeps the routing evidence of every chat completion."""
+    """An HTTP response hook that keeps the anonymized fields of every OpenRouter answer."""
 
-    evidence: list[dict[str, object]] = field(default_factory=list)
+    exchanges: list[dict[str, object]] = field(default_factory=list)
 
     async def __call__(self, response: httpx.Response) -> None:
         await response.aread()
@@ -148,7 +200,57 @@ class RoutingRecorder:
             body = response.json()
         except ValueError:
             body = None
-        self.evidence.append({"status": response.status_code, **routing_evidence(body)})
+        request = response.request
+        self.exchanges.append(
+            anonymized_exchange(request.method, request.url.path, response.status_code, body)
+        )
+
+
+def checked_out_commit() -> str | None:
+    """Return the checked-out commit, for the evidence's provenance; `None` outside Git."""
+    try:
+        completed = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            capture_output=True,
+            check=True,
+            cwd=REPO_ROOT,
+            text=True,
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    return completed.stdout.strip()
+
+
+def evidence_document(
+    values: dict[str, str],
+    exchanges: list[dict[str, object]],
+    outcome: str,
+    commit: str | None,
+) -> dict[str, object]:
+    """Return the evidence of one run: where it came from, and the kept OpenRouter fields."""
+    return {
+        "provenance": {
+            "ticket": "SAV-50",
+            "captured_at": datetime.now(UTC).isoformat(timespec="seconds"),
+            "tested_commit": commit,
+            "case": EVIDENCE_CASE,
+            "language": EVIDENCE_LANGUAGE,
+            "configured_model": values["TEXT_MODEL"],
+            "configured_provider": values["TEXT_MODEL_PROVIDER"],
+            "configured_provider_name": values["TEXT_MODEL_PROVIDER_NAME"],
+            "kept_fields": "routing ids and statuses only; no reply content, usage or ids",
+        },
+        "exchanges": exchanges,
+        "outcome": outcome,
+    }
+
+
+def _outcome(error: BaseException | None) -> str:
+    if error is None:
+        return "passed"
+    # Model errors never quote request or response content (app/models/errors.py).
+    detail = f": {error}" if isinstance(error, ModelError) else ""
+    return f"failed with {type(error).__name__}{detail}"
 
 
 @dataclass
@@ -192,23 +294,25 @@ async def test_one_extraction_on_the_undated_text_model_passes_the_provider_pin(
         max_output_tokens=int(values["EXTRACTION_MAX_OUTPUT_TOKENS"]),
     )
 
+    error: BaseException | None = None
     try:
         result = await extractor.extract(PLACE_TYPE, INVENTED_POST, NO_MEDIA)
+    except BaseException as raised:
+        error = raised
+        raise
     finally:
-        logger.info(
-            "dated_model_pin_evidence %s",
-            json.dumps(
-                {
-                    "configured_model": values["TEXT_MODEL"],
-                    "configured_provider": values["TEXT_MODEL_PROVIDER"],
-                    "configured_provider_name": values["TEXT_MODEL_PROVIDER_NAME"],
-                    "responses": recorder.evidence,
-                    "reply_models": [reply.model for reply in text_model.replies],
-                    "reply_providers": [reply.provider for reply in text_model.replies],
-                },
-                ensure_ascii=False,
-            ),
+        commit = await asyncio.to_thread(checked_out_commit)
+        evidence = json.dumps(
+            evidence_document(values, recorder.exchanges, _outcome(error), commit),
+            ensure_ascii=False,
+            indent=2,
         )
+        logger.info("dated_model_pin_evidence %s", evidence)
+        evidence_path = os.environ.get(EVIDENCE_PATH_VARIABLE)
+        if evidence_path:
+            await asyncio.to_thread(
+                Path(evidence_path).write_text, evidence + "\n", encoding="utf-8"
+            )
 
     assert len(text_model.replies) == 1, "expected exactly one text-model call"
     reply = text_model.replies[0]

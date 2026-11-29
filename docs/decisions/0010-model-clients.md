@@ -72,9 +72,9 @@ OpenRouter's own US routing (`us.openrouter.ai`) is not an option: this model is
 - **In the request.** Every text-model request carries `provider: {"only": [slug], "order": [slug], "allow_fallbacks": false}`. OpenRouter may use that one endpoint and nothing else.
 - **In the response.** Every request sends `X-OpenRouter-Metadata: enabled`, so the reply carries `openrouter_metadata` (OpenRouter's "Router metadata" guide, read 18 Nov 2026). `app/models/openrouter/routing.py` accepts the reply only if all of these hold, and otherwise discards it with `ProviderPinViolationError`:
   - the metadata is there and well formed;
-  - exactly one endpoint in `endpoints.available` has `selected: true` (a JSON boolean), and it names `TEXT_MODEL_PROVIDER_NAME` (any letter case) and `TEXT_MODEL` or its dated id (see [Dated model ids](#dated-model-ids-sav-50));
+  - exactly one endpoint in `endpoints.available` has `selected: true` (a JSON boolean), and it names `TEXT_MODEL_PROVIDER_NAME` (any letter case) and `TEXT_MODEL` or the dated id its model record links to it (see [Dated model ids](#dated-model-ids-sav-50));
   - `attempt`, the number of the attempt that succeeded, is a JSON integer of 1 or more;
-  - every entry in `attempts` is the pinned provider and `TEXT_MODEL` or its dated id. A failed attempt elsewhere still means the request was sent elsewhere;
+  - every entry in `attempts` is the pinned provider and `TEXT_MODEL` or that linked dated id. A failed attempt elsewhere still means the request was sent elsewhere;
   - after more than one attempt, `attempts` is complete: one entry per attempt, the last with status 200. If it is missing, empty or shorter, the earlier attempts are unidentified and the reply is refused. With a single attempt the list may be missing (OpenRouter only promises it when the router retried), because the selected endpoint is then the only one called;
   - a top-level `provider` field, if a response has one, names the same provider.
 - **Candidates are not calls.** `endpoints.available` lists what the router considered. Another provider listed there with `selected: false` was not sent the request, so it does not fail the reply; the selected endpoint and the attempt history decide.
@@ -86,22 +86,28 @@ OpenRouter's own US routing (`us.openrouter.ai`) is not an option: this model is
 
 On 24 Nov 2026 every extraction failed with `ProviderPinViolationError`: the request asked for `deepseek/deepseek-v4.1-flash`, and the routing metadata named the served model `deepseek/deepseek-v4.1-flash-20260910`. The check compared the two exactly.
 
-**What OpenRouter documents** (read 28 Nov 2026):
+**What OpenRouter documents and answers** (read 28 Nov 2026):
 
-- Its models API ("List available models") gives every model record an `id`, "the routable slug used in API requests", and a `canonical_slug`, "the permanent canonical reference for the underlying model checkpoint (e.g. `anthropic/claude-3-5-sonnet-20241022`)". Every dated `canonical_slug` in its examples ends in `-YYYYMMDD` (`openai/gpt-5.2-20251211`, `inclusionai/ling-3.2-flash-20261113`).
-- The router-metadata guide defines `requested` as "the model slug (or alias) the client sent. May differ from the provider/model that actually served the request". It does not say whether the `model` of an endpoint or attempt is the `id` or the `canonical_slug`.
-- No page defines the date suffix, and nothing in a chat completion links the dated id to the undated one: `requested` only repeats what the client sent.
+- "List available models" gives every model record an `id`, "the routable slug used in API requests", and a `canonical_slug`, "the permanent canonical reference for the underlying model checkpoint". `GET /api/v1/model/{author}/{slug}` returns one record: "Detailed record for a single model, resolving aliases and variants automatically".
+- For our model it answers `{"data": {"id": "deepseek/deepseek-v4.1-flash", "canonical_slug": "deepseek/deepseek-v4.1-flash-20260910", ...}}` (recorded keyless, `tests/fixtures/openrouter/dated_model/model_record.json`). The dated id itself has no record: HTTP 404.
+- The router-metadata guide defines `requested` as "the model slug (or alias) the client sent. May differ from the provider/model that actually served the request". Nothing in a chat completion links the dated id to the undated one.
 
-**The rule** (`serves_configured_model` in `app/models/openrouter/routing.py`). A model id in the selected endpoint or in any attempt names the configured model when it is:
+**The rule.** A model id in the selected endpoint or in any attempt names the configured model only when it is:
 
 - exactly `TEXT_MODEL`; or
-- if `TEXT_MODEL` is undated, `TEXT_MODEL` plus `-` plus eight ASCII digits that form a real calendar date (`-20260910`).
+- the `canonical_slug` of `TEXT_MODEL`'s own model record: the record's `id` must be `TEXT_MODEL` and its `canonical_slug` must differ from it.
 
-Nothing else passes: not another suffix (`-pro`, `-20260910-pro`, `-pro-20260910`), another date format (`-2026-09-10`, `-1017`), an impossible date (`-20261310`), other scripts' digits, another letter case, or a sibling model (`deepseek/deepseek-v4.1-pro-20260910`). A `TEXT_MODEL` that already ends in such a date is compared exactly, so a pinned snapshot stays pinned. The provider is checked as before, on the selected endpoint and every attempt, and every other rule above is unchanged.
+No spelling rule is involved: a fabricated date (`-20000101`), another snapshot the record does not name, a suffix (`-pro`), another letter case or a sibling model is refused. A dated `TEXT_MODEL` has no record of its own (404), so nothing but the exact id passes and a pinned snapshot stays pinned. The provider is checked as before, on the selected endpoint and every attempt, before the record is ever read, and every other rule above is unchanged. An attempt history that mixes the configured id and its linked dated id is accepted: both name the same model.
+
+**How the record is read** (`app/models/openrouter/catalog.py`, `ModelCatalog`):
+
+- **Only when needed.** A reply that names exactly `TEXT_MODEL`, or that fails for any reason other than the model id (another provider, missing or unproven routing), never triggers a read.
+- **Transport.** One `GET {OPENROUTER_BASE_URL}/model/{TEXT_MODEL}` on the shared HTTP client, with the OpenRouter key it already carries. The endpoint is public; no new service, setting or dependency.
+- **Timeout:** `TEXT_TIMEOUT_SECONDS`, the text model's own limit. **No retries of its own:** the shared transport only posts, and is not changed here. A failed read fails the reply, and the pipeline's job retry (`ModelError` is retryable) reads it again on the next try.
+- **Caching.** The link is kept in memory for the life of the process, per model id, behind a lock, so concurrent replies cause one read. If a reply names a dated id that the kept link does not match, the record is read once more before the reply is refused, so a move to a newer snapshot is picked up without a restart. A refused reply can therefore cost one extra read; a passing one costs none after the first.
+- **Failure is closed.** A network failure or timeout, any status other than 200 or 404, a body that is not JSON, or a record without a string `id` and `canonical_slug` discards the reply with `ProviderPinViolationError`, whose problem says the model record is unavailable and why (the failure's type or HTTP status, never a body). A 404, a record for another id, or a `canonical_slug` equal to the id means "no link": only the exact id passes.
 
 **The error names what it saw.** `ProviderPinViolationError` carries `actual_model` next to `actual_provider`, and its message labels them: `... the selected endpoint serves another model (model 'deepseek/deepseek-v4.1-flash-pro')`, or `... another provider served the reply (provider 'DeepInfra')`. Before, a model mismatch printed the provider's name where the model belonged. Only ids from the routing metadata appear, never reply content.
-
-**Why a pattern and not `canonical_slug`.** The official link exists only in the models API, not in the reply. Using it would add a call to `GET /api/v1/model/{author}/{slug}` (or the full list) at start-up or per call, its caching, and a new failure mode when it is unavailable, a change to how the model clients work. The pattern needs no call, accepts only what OpenRouter's documented canonical slugs look like, and keeps the provider check, the part that protects user data, as strict as before. Whether to add the `canonical_slug` lookup is left to Muhammed (see [Still open](#still-open)).
 
 **Configuration.** `.env.example` keeps the undated id, so a new checkout follows OpenRouter's current snapshot. A local `.env` that was switched to the dated id as a workaround goes back to the undated id after this change is merged.
 
@@ -133,7 +139,7 @@ Embeddings are matched to their texts by `index`, and only a JSON integer from 0
 - **Accepting the pinned provider when it is merely among the candidates.** Proves nothing about who served the reply; only the `selected` endpoint does.
 - **Refusing any other provider among the candidates.** The first fix round did. The Reviewer showed it refuses replies that were routed only to the pinned provider, because an unselected candidate was never called.
 - **Trusting the selected endpoint alone after a fallback.** With `attempt` above 1 and no complete history, an earlier attempt could have gone anywhere, so the reply is refused instead.
-- **Accepting any suffix after the configured id, or a prefix match** (SAV-50). Would also accept `deepseek/deepseek-v4.1-flash-pro`, another model.
+- **A spelling rule for dated ids** (SAV-50's first version: the configured id plus `-YYYYMMDD` with a real date). It proves spelling, not the model: the Reviewer showed `deepseek/deepseek-v4.1-flash-20000101` passed. OpenRouter publishes the actual link, so the pin uses that. Any suffix or a prefix match would be weaker still (`-pro`).
 - **Configuring the dated id** (the local workaround of 24 Nov). Breaks again whenever OpenRouter moves the model to a newer snapshot, and a new checkout from `.env.example` hits the error first.
 - **Trusting the request alone for the pin.** Rejected: a routing change or a misread option on OpenRouter's side would then send user data elsewhere without anyone noticing.
 - **Deriving the provider's name from its slug.** `google-vertex` answers as "Google" and `mancer` as "Mancer 2", so the name is its own setting.
@@ -156,4 +162,3 @@ Embeddings are matched to their texts by `index`, and only a JSON integer from 0
 2. **Video input** is sent as a base64 data URL in a `video_url` part. OpenRouter documents that form for the Responses API and says Gemini on Vertex needs base64; SAV-7 sent MP4 files successfully, but its request shape was not kept.
 3. **No retry jitter.** Parallel workers that hit a rate limit together wait the same time. Add it if SAV-14's bulk imports show bursts.
 4. **An account-wide allowed-provider list** on OpenRouter would be a third guard for the pin. It is an account setting, so it is Muhammed's to set.
-5. **The `canonical_slug` lookup for dated ids** (SAV-50). OpenRouter's models API states which dated id belongs to a model. Checking against it instead of the `-YYYYMMDD` rule would also cover a future suffix in another format, at the cost of one more call and its failure handling. The pattern was chosen for now; the opt-in check `tests/live/test_dated_model_pin_live.py` logs the routing metadata of a real reply, which shows whether the served id is the date form the rule expects.

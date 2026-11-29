@@ -22,6 +22,7 @@ from app.models.clients.deepseek import DeepSeekGenerator
 from app.models.clients.embeddings import OpenRouterEmbedder
 from app.models.clients.multimodal import MultimodalGenerator
 from app.models.clients.transcriber import FallbackTranscriber, OpenRouterTranscriber
+from app.models.openrouter.catalog import ModelCatalog
 from app.models.openrouter.transport import (
     CHAT_COMPLETIONS_PATH,
     EMBEDDINGS_PATH,
@@ -104,6 +105,10 @@ def build_model_clients(settings: ModelSettings, http_client: httpx.AsyncClient)
             timeout_seconds=settings.text_timeout_seconds,
             provider_pin=ProviderPin(
                 slug=settings.text_model_provider, name=settings.text_model_provider_name
+            ),
+            # The model record is read with the text model's own time limit.
+            model_catalog=ModelCatalog(
+                http_client, base_url=base_url, timeout_seconds=settings.text_timeout_seconds
             ),
         ),
         escalation_generator=MultimodalGenerator(
