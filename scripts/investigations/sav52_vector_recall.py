@@ -5,41 +5,50 @@ Every scenario runs in a new throwaway database on the server named by
 embeddings), and dropped afterwards. All users, posts and vectors are
 synthetic. Nothing is read from or written to any other database.
 
-For each scenario the script adds one target user with two saves, in one
-uncommitted transaction as `test_items_are_ranked_by_embedding_similarity`
-does, and records:
+Each scenario adds one target user's saves: the ranking test's two saves
+(`similar` on axis 0, `different` on axis 1) in one uncommitted transaction,
+as `test_items_are_ranked_by_embedding_similarity` does, or, for the scale
+scenario, 600 committed saves. It then records, with every plan from
+`EXPLAIN (ANALYZE, BUFFERS)` of the exact statement that ran:
 
-- the plan and rows of that test's query, against an exact reference that
-  ranks the user's rows after filtering them (a materialized CTE the index
-  cannot serve);
-- the same query with the planner pushed onto the HNSW index;
-- the application's own L0 query, captured from `HybridRetriever.search`,
-  with its plan, natural and pushed onto the index;
-- candidate fixes, applied only inside this throwaway transaction.
+- an exact reference: the user's rows filtered in a materialized CTE, which no
+  index can serve, then ranked;
+- the ranking test's own query (`select(SavedItem.id, SavedItem.embedding)`
+  built as the test builds it), as planned and with the planner pushed onto
+  the HNSW index, and pushed with `hnsw.iterative_scan = strict_order`;
+- the application's L0 query, captured from `HybridRetriever.search`, as
+  planned and pushed onto the index, against an exact top-N reference in the
+  application's own order.
 
-    TEST_DATABASE_ADMIN_URL=postgresql+asyncpg://user:pass@localhost:5432/postgres \
-        python -m scripts.investigations.sav52_vector_recall > report.md
+Every probe lists its expected and returned synthetic ids; `--json` writes them
+all. See `docs/investigations/sav-52-ranking-findings.md` for the complete
+setup, run and cleanup commands.
 """
 
 import argparse
 import asyncio
+import json
 import os
 import random
 import sys
 import tempfile
 import uuid
-from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Awaitable, Callable, Iterator, Sequence
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import URL, event, make_url, text
+from sqlalchemy import URL, event, make_url, select, text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from app.agent.search.fallback import FallbackLevel
 from app.agent.search.query import SearchQuery
-from tests.agent.retrieval_support import MappedEmbedder, build_retriever
+from app.db.models import SavedItem
+from scripts.investigations.sav52_pytest_probe import TARGET_STATEMENT_PARTS, git_output
+from tests.agent.retrieval_support import MappedEmbedder, build_retriever, retrieval_settings
 from tests.database import (
     ADMIN_URL_VARIABLE,
     TEST_EMBEDDING_DIMENSION,
@@ -50,25 +59,44 @@ from tests.database import (
 
 # The test's question vector, close to axis 0 and far from axis 1.
 TEST_QUESTION = [0.9, 0.1, *([0.0] * (TEST_EMBEDDING_DIMENSION - 2))]
+# The fake embedder maps this text to axis 0, so the application ranks by axis 0.
 QUERY_TEXT = "synthetic question"
+QUERY_AXIS = 0
+APPLICATION_LIMIT = retrieval_settings().search_max_results
 DEFAULT_NEIGHBOURS = 2000
 DEFAULT_LATER_NEIGHBOURS = 100
+SCALE_NEIGHBOURS = 20_000
+SCALE_TARGET_SAVES = 600
+TEST_TARGET_SAVES = 2
 NEIGHBOUR_SEED = 52
+TARGET_SEED = 600
+TARGET_RANDOM_AXES = 4
 OTHER_USER_COUNT = 400
 HEAVY_USER_COUNT = 3
+# Probes list ids in full up to this many; `--json` always has them all.
+IDS_SHOWN_IN_FULL = 20
+IDS_SHOWN_WHEN_LONG = 5
+REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 # Planner switches that leave the HNSW index as the only way to produce the order.
 FORCE_HNSW = (
     "SET LOCAL enable_seqscan = off",
     "SET LOCAL enable_bitmapscan = off",
     "SET LOCAL enable_sort = off",
 )
-TEST_QUERY = (
-    "SELECT id FROM saved_item WHERE user_id = :user_id "
-    "ORDER BY embedding <=> CAST(:question AS vector)"
+STRICT_ORDER = "SET LOCAL hnsw.iterative_scan = strict_order"
+APPLICATION_STATEMENT_PARTS = (
+    "SELECT saved_item.id, saved_item.status",
+    "saved_item.embedding <=>",
 )
-REFERENCE_QUERY = (
+TEST_REFERENCE_QUERY = (
     "WITH own AS MATERIALIZED (SELECT id, embedding FROM saved_item WHERE user_id = :user_id) "
     "SELECT id FROM own ORDER BY embedding <=> CAST(:question AS vector)"
+)
+APPLICATION_REFERENCE_QUERY = (
+    "WITH own AS MATERIALIZED (SELECT id, embedding, saved_at FROM saved_item "
+    "WHERE user_id = :user_id AND status = 'done') "
+    "SELECT id FROM own ORDER BY embedding <=> CAST(:question AS vector) NULLS LAST, "
+    "saved_at DESC, id ASC LIMIT :limit"
 )
 
 
@@ -95,6 +123,21 @@ def neighbour_vectors(count: int) -> list[str]:
     return vectors
 
 
+def target_vectors(count: int) -> list[str]:
+    """The target's own vectors: the test's two, or spread over a few axes for the scale run."""
+    if count == TEST_TARGET_SAVES:
+        return [vector_literal(unit_vector(0)), vector_literal(unit_vector(1))]
+    generator = random.Random(TARGET_SEED)
+    vectors = []
+    for _ in range(count):
+        values = [0.0] * TEST_EMBEDDING_DIMENSION
+        for axis in range(TARGET_RANDOM_AXES):
+            values[axis] = generator.random()
+        values[TARGET_RANDOM_AXES - 1] += 0.01  # never the zero vector
+        vectors.append(vector_literal(values))
+    return vectors
+
+
 @dataclass
 class Probe:
     """What one query returned, and how Postgres ran it."""
@@ -103,11 +146,27 @@ class Probe:
     plan: list[str]
     returned: list[uuid.UUID]
     expected: list[uuid.UUID]
+    statement: str = ""
 
     @property
     def missing(self) -> list[uuid.UUID]:
         """The expected rows the query did not return."""
-        return [item_id for item_id in self.expected if item_id not in self.returned]
+        returned = set(self.returned)
+        return [item_id for item_id in self.expected if item_id not in returned]
+
+    @property
+    def unexpected(self) -> list[uuid.UUID]:
+        """Returned rows that are not expected, such as another user's."""
+        expected = set(self.expected)
+        return [item_id for item_id in self.returned if item_id not in expected]
+
+
+@dataclass
+class Target:
+    """The target user and their saves; the test's two are `similar`, then `different`."""
+
+    user_id: uuid.UUID
+    item_ids: list[uuid.UUID]
 
 
 @dataclass
@@ -116,6 +175,7 @@ class ScenarioReport:
 
     name: str
     description: str
+    target_saves: int = 0
     settings: dict[str, str] = field(default_factory=dict)
     statistics: dict[str, str] = field(default_factory=dict)
     probes: list[Probe] = field(default_factory=list)
@@ -137,6 +197,25 @@ class Volumes:
 Setup = Callable[[AsyncEngine, Volumes], Awaitable[None]]
 
 
+@dataclass(frozen=True)
+class Scenario:
+    """One database state to probe.
+
+    Attributes:
+        description: What the setup leaves behind.
+        setup: Prepares the database before the target is added.
+        target_saves: How many saves the target user has.
+        commit_target: Whether the target's saves are committed and analyzed
+            before probing, as a real user's are; otherwise they stay in the
+            probing transaction, as the ranking test's do.
+    """
+
+    description: str
+    setup: Setup
+    target_saves: int = TEST_TARGET_SAVES
+    commit_target: bool = False
+
+
 async def add_users(connection: AsyncConnection, count: int, label: str) -> list[uuid.UUID]:
     """Add synthetic users and return their ids."""
     user_ids = [uuid.uuid4() for _ in range(count)]
@@ -147,26 +226,46 @@ async def add_users(connection: AsyncConnection, count: int, label: str) -> list
     return user_ids
 
 
+async def add_saves(
+    connection: AsyncConnection,
+    owners: Sequence[uuid.UUID],
+    vectors: Sequence[str],
+    label: str,
+) -> list[uuid.UUID]:
+    """Add fully indexed saves with the given vectors, owned in turn by `owners`."""
+    ids = [uuid.uuid4() for _ in vectors]
+    rows = [
+        {
+            "id": item_id,
+            "user_id": owners[index % len(owners)],
+            "post_id": f"{label}-{index}",
+            "embedding": vector,
+        }
+        for index, (item_id, vector) in enumerate(zip(ids, vectors, strict=True))
+    ]
+    await connection.execute(
+        text(
+            "INSERT INTO saved_item (id, user_id, platform, platform_post_id, post_url, "
+            "media_type, status, embedding) VALUES (:id, :user_id, 'instagram', :post_id, "
+            "'https://example.test/p', 'reel', 'done', CAST(:embedding AS vector))"
+        ),
+        rows,
+    )
+    return ids
+
+
 async def add_neighbours(
     connection: AsyncConnection, owners: Sequence[uuid.UUID], count: int
 ) -> None:
     """Add fully indexed saves of other users with vectors next to the question."""
-    rows = [
-        {
-            "user_id": owners[index % len(owners)],
-            "post_id": f"neighbour-{index}",
-            "embedding": vector,
-        }
-        for index, vector in enumerate(neighbour_vectors(count))
-    ]
-    await connection.execute(
-        text(
-            "INSERT INTO saved_item (user_id, platform, platform_post_id, post_url, media_type, "
-            "status, embedding) VALUES (:user_id, 'instagram', :post_id, 'https://example.test/p', "
-            "'reel', 'done', CAST(:embedding AS vector))"
-        ),
-        rows,
-    )
+    await add_saves(connection, owners, neighbour_vectors(count), "neighbour")
+
+
+async def add_target(connection: AsyncConnection, saves: int) -> Target:
+    """Add the target user and their saves."""
+    (user_id,) = await add_users(connection, 1, "target user")
+    item_ids = await add_saves(connection, [user_id], target_vectors(saves), "target")
+    return Target(user_id=user_id, item_ids=item_ids)
 
 
 async def maintain(engine: AsyncEngine, command: str) -> None:
@@ -233,54 +332,68 @@ async def vacuumed_in_use_then_more_dead(engine: AsyncEngine, volumes: Volumes) 
     await roll_back_neighbours(engine, volumes.later)
 
 
+async def committed_neighbours(engine: AsyncEngine, owner_count: int, count: int) -> None:
+    """Commit live neighbours spread over `owner_count` other users, then analyze."""
+    async with engine.begin() as connection:
+        owners = await add_users(connection, owner_count, "other user")
+        await add_neighbours(connection, owners, count)
+    await maintain(engine, "ANALYZE saved_item")
+
+
 async def committed_many_users(engine: AsyncEngine, volumes: Volumes) -> None:
     """Live neighbours spread over many other users, analyzed."""
-    async with engine.begin() as connection:
-        owners = await add_users(connection, OTHER_USER_COUNT, "other user")
-        await add_neighbours(connection, owners, volumes.neighbours)
-    await maintain(engine, "ANALYZE saved_item")
+    await committed_neighbours(engine, OTHER_USER_COUNT, volumes.neighbours)
 
 
 async def committed_heavy_users(engine: AsyncEngine, volumes: Volumes) -> None:
     """Live neighbours owned by a few heavy users, analyzed."""
-    async with engine.begin() as connection:
-        owners = await add_users(connection, HEAVY_USER_COUNT, "heavy user")
-        await add_neighbours(connection, owners, volumes.neighbours)
-    await maintain(engine, "ANALYZE saved_item")
+    await committed_neighbours(engine, HEAVY_USER_COUNT, volumes.neighbours)
 
 
-SCENARIOS: dict[str, tuple[str, Setup]] = {
-    "fresh": ("A new migrated database with only the target's two saves.", no_setup),
-    "dead-neighbours": (
+async def committed_at_scale(engine: AsyncEngine, volumes: Volumes) -> None:
+    """Live neighbours at the scale of the recall claim, whatever `--neighbours` says."""
+    await committed_neighbours(engine, OTHER_USER_COUNT, SCALE_NEIGHBOURS)
+
+
+SCENARIOS: dict[str, Scenario] = {
+    "fresh": Scenario("A new migrated database with only the target's two saves.", no_setup),
+    "dead-neighbours": Scenario(
         "Neighbouring saves of another user inserted and rolled back (dead tuples), "
         "no VACUUM or ANALYZE.",
         rolled_back_neighbours,
     ),
-    "dead-neighbours-vacuumed": (
+    "dead-neighbours-vacuumed": Scenario(
         "As dead-neighbours, then VACUUM (what autovacuum does after the rollbacks).",
         rolled_back_then_vacuumed,
     ),
-    "dead-neighbours-analyzed": (
-        "As dead-neighbours, then ANALYZE.",
-        rolled_back_then_analyzed,
+    "dead-neighbours-analyzed": Scenario(
+        "As dead-neighbours, then ANALYZE.", rolled_back_then_analyzed
     ),
-    "vacuumed-then-more-dead": (
+    "vacuumed-then-more-dead": Scenario(
         "Dead neighbours, VACUUM (table emptied and truncated), then later neighbours "
         "inserted and rolled back.",
         vacuumed_then_more_dead,
     ),
-    "vacuumed-in-use-then-more-dead": (
+    "vacuumed-in-use-then-more-dead": Scenario(
         "Dead neighbours, VACUUM while another transaction holds a lock on the table "
         "(empty pages kept), then later neighbours inserted and rolled back.",
         vacuumed_in_use_then_more_dead,
     ),
-    "live-many-users": (
+    "live-many-users": Scenario(
         f"Neighbouring saves committed for {OTHER_USER_COUNT} other users, then ANALYZE.",
         committed_many_users,
     ),
-    "live-heavy-users": (
+    "live-heavy-users": Scenario(
         f"Neighbouring saves committed for {HEAVY_USER_COUNT} other users, then ANALYZE.",
         committed_heavy_users,
+    ),
+    "scale-live-many-users": Scenario(
+        f"{SCALE_NEIGHBOURS} neighbouring saves committed for {OTHER_USER_COUNT} other users, "
+        f"and {SCALE_TARGET_SAVES} committed target saves spread over {TARGET_RANDOM_AXES} "
+        "axes, then ANALYZE.",
+        committed_at_scale,
+        target_saves=SCALE_TARGET_SAVES,
+        commit_target=True,
     ),
 }
 
@@ -299,16 +412,12 @@ async def read_settings(connection: AsyncConnection) -> dict[str, str]:
         "autovacuum",
         "autovacuum_naptime",
     )
-    settings = {
-        name: str(
-            (
-                await connection.execute(
-                    text("SELECT current_setting(:name, true)"), {"name": name}
-                )
-            ).scalar_one()
+    settings = {}
+    for name in names:
+        value = await connection.execute(
+            text("SELECT current_setting(:name, true)"), {"name": name}
         )
-        for name in names
-    }
+        settings[name] = str(value.scalar_one())
     version = await connection.execute(
         text("SELECT extversion FROM pg_extension WHERE extname = 'vector'")
     )
@@ -352,14 +461,46 @@ async def read_statistics(connection: AsyncConnection) -> dict[str, str]:
     return {label: str(value) for label, value in zip(labels, row, strict=True)}
 
 
-async def explain(
-    connection: AsyncConnection, statement: str, parameters: dict[str, Any] | tuple[Any, ...]
-) -> list[str]:
-    """Return the plan Postgres picks for a statement, without running it."""
-    if isinstance(parameters, tuple):
-        rows = await connection.exec_driver_sql(f"EXPLAIN {statement}", parameters)
-    else:
-        rows = await connection.execute(text(f"EXPLAIN {statement}"), parameters)
+@dataclass
+class CapturedStatement:
+    """A statement as sent to the driver, with its parameters."""
+
+    statement: str = ""
+    parameters: tuple[Any, ...] = ()
+
+
+@contextmanager
+def capturing(connection: AsyncConnection, parts: Sequence[str]) -> Iterator[CapturedStatement]:
+    """Record the first statement sent on this engine that contains every one of `parts`."""
+    captured = CapturedStatement()
+
+    def capture(
+        _connection: object,
+        _cursor: object,
+        statement: str,
+        parameters: tuple[Any, ...],
+        _context: object,
+        _executemany: bool,
+    ) -> None:
+        if not captured.statement and all(part in statement for part in parts):
+            captured.statement = statement
+            captured.parameters = parameters
+
+    sync_engine = connection.sync_engine
+    event.listen(sync_engine, "before_cursor_execute", capture)
+    try:
+        yield captured
+    finally:
+        event.remove(sync_engine, "before_cursor_execute", capture)
+
+
+async def explain_analyze(connection: AsyncConnection, captured: CapturedStatement) -> list[str]:
+    """Run a captured read-only statement under `EXPLAIN (ANALYZE, BUFFERS)` and return the plan."""
+    if not captured.statement:
+        return ["(no statement was captured)"]
+    rows = await connection.exec_driver_sql(
+        f"EXPLAIN (ANALYZE, BUFFERS) {captured.statement}", captured.parameters
+    )
     return [row[0] for row in rows]
 
 
@@ -378,155 +519,163 @@ async def run_with(
         await savepoint.rollback()
 
 
-async def probe_test_query(
-    connection: AsyncConnection, name: str, user_id: uuid.UUID, expected: list[uuid.UUID]
-) -> Probe:
-    """Run the ranking test's query and compare it with the expected order."""
-    parameters = {"user_id": user_id, "question": vector_literal(TEST_QUESTION)}
-    plan = await explain(connection, TEST_QUERY, parameters)
-    returned = list((await connection.execute(text(TEST_QUERY), parameters)).scalars())
-    return Probe(name=name, plan=plan, returned=returned, expected=expected)
+async def reference_ids(
+    connection: AsyncConnection, query: str, parameters: dict[str, Any]
+) -> tuple[list[uuid.UUID], list[str]]:
+    """Run an exact reference query and return its ids and plan."""
+    plan = await connection.execute(text(f"EXPLAIN (ANALYZE, BUFFERS) {query}"), parameters)
+    ids = await connection.execute(text(query), parameters)
+    return list(ids.scalars()), [row[0] for row in plan]
 
 
-async def probe_reference(
-    connection: AsyncConnection, user_id: uuid.UUID, expected: list[uuid.UUID]
-) -> Probe:
+async def probe_test_reference(connection: AsyncConnection, target: Target) -> Probe:
     """Rank the user's rows after filtering them, which is exact by construction."""
-    parameters = {"user_id": user_id, "question": vector_literal(TEST_QUESTION)}
-    plan = await explain(connection, REFERENCE_QUERY, parameters)
-    returned = list((await connection.execute(text(REFERENCE_QUERY), parameters)).scalars())
-    return Probe(name="exact reference", plan=plan, returned=returned, expected=expected)
+    parameters = {"user_id": target.user_id, "question": vector_literal(TEST_QUESTION)}
+    ids, plan = await reference_ids(connection, TEST_REFERENCE_QUERY, parameters)
+    # The test's two saves have a known order; a larger target is defined by this reference.
+    expected = target.item_ids if len(target.item_ids) == TEST_TARGET_SAVES else ids
+    return Probe(
+        name="exact reference (test order)",
+        plan=plan,
+        returned=ids,
+        expected=expected,
+        statement=TEST_REFERENCE_QUERY,
+    )
 
 
-@dataclass
-class CapturedStatement:
-    """The application's vector query, as sent to the driver."""
+async def probe_test_query(
+    connection: AsyncConnection, name: str, target: Target, expected: list[uuid.UUID]
+) -> Probe:
+    """Run the ranking test's own query, built as the test builds it."""
+    statement = (
+        select(SavedItem.id, SavedItem.embedding)
+        .where(SavedItem.user_id == target.user_id)
+        .order_by(SavedItem.embedding.op("<=>")(TEST_QUESTION))
+    )
+    with capturing(connection, TARGET_STATEMENT_PARTS) as captured:
+        rows = (await connection.execute(statement)).all()
+    plan = await explain_analyze(connection, captured)
+    return Probe(
+        name=name,
+        plan=plan,
+        returned=[row.id for row in rows],
+        expected=expected,
+        statement=captured.statement,
+    )
 
-    statement: str = ""
-    parameters: tuple[Any, ...] = ()
+
+async def probe_application_reference(connection: AsyncConnection, target: Target) -> Probe:
+    """The application's order over the user's done saves, computed exactly."""
+    parameters = {
+        "user_id": target.user_id,
+        "question": vector_literal(unit_vector(QUERY_AXIS)),
+        "limit": APPLICATION_LIMIT,
+    }
+    ids, plan = await reference_ids(connection, APPLICATION_REFERENCE_QUERY, parameters)
+    return Probe(
+        name=f"exact reference (application order, top {APPLICATION_LIMIT})",
+        plan=plan,
+        returned=ids,
+        expected=ids,
+        statement=APPLICATION_REFERENCE_QUERY,
+    )
 
 
 async def probe_application(
-    connection: AsyncConnection, name: str, user_id: uuid.UUID, expected: list[uuid.UUID]
+    connection: AsyncConnection, name: str, target: Target, expected: list[uuid.UUID]
 ) -> Probe:
     """Run `HybridRetriever.search` and record its L0 vector query, plan and hits."""
-    captured = CapturedStatement()
-
-    def capture(
-        _connection: object,
-        _cursor: object,
-        statement: str,
-        parameters: tuple[Any, ...],
-        _context: object,
-        _executemany: bool,
-    ) -> None:
-        if "<=>" in statement and "saved_item.embedding" in statement and not captured.statement:
-            captured.statement = statement
-            captured.parameters = parameters
-
-    sync_engine = connection.sync_engine
-    event.listen(sync_engine, "before_cursor_execute", capture)
-    try:
-        retriever = build_retriever(embedder=MappedEmbedder(axes={QUERY_TEXT: 0}))
+    with capturing(connection, APPLICATION_STATEMENT_PARTS) as captured:
+        retriever = build_retriever(embedder=MappedEmbedder(axes={QUERY_TEXT: QUERY_AXIS}))
         async with AsyncSession(bind=connection, join_transaction_mode="create_savepoint") as s:
-            result = await retriever.search(s, SearchQuery(user_id=user_id, text=QUERY_TEXT))
-    finally:
-        event.remove(sync_engine, "before_cursor_execute", capture)
-    plan = await explain(connection, captured.statement, captured.parameters)
+            result = await retriever.search(s, SearchQuery(user_id=target.user_id, text=QUERY_TEXT))
+    plan = await explain_analyze(connection, captured)
     returned = [hit.item_id for hit in result.hits if hit.level is FallbackLevel.NORMAL]
-    return Probe(name=name, plan=plan, returned=returned, expected=expected)
-
-
-async def add_target(connection: AsyncConnection) -> tuple[uuid.UUID, list[uuid.UUID]]:
-    """Add the target user's two saves as the ranking test does; return the expected order."""
-    (user_id,) = await add_users(connection, 1, "target user")
-    ids = {"similar": uuid.uuid4(), "different": uuid.uuid4()}
-    await connection.execute(
-        text(
-            "INSERT INTO saved_item (id, user_id, platform, platform_post_id, post_url, "
-            "media_type, status, embedding) VALUES (:id, :user_id, 'instagram', :post_id, "
-            "'https://example.test/p', 'reel', 'done', CAST(:embedding AS vector))"
-        ),
-        [
-            {
-                "id": ids["different"],
-                "user_id": user_id,
-                "post_id": "target-different",
-                "embedding": vector_literal(unit_vector(1)),
-            },
-            {
-                "id": ids["similar"],
-                "user_id": user_id,
-                "post_id": "target-similar",
-                "embedding": vector_literal(unit_vector(0)),
-            },
-        ],
+    return Probe(
+        name=name, plan=plan, returned=returned, expected=expected, statement=captured.statement
     )
-    return user_id, [ids["similar"], ids["different"]]
 
 
-async def probe_scenario(engine: AsyncEngine, report: ScenarioReport) -> None:
-    """Add the target's saves in one transaction, run every probe, then roll back."""
+async def run_probes(connection: AsyncConnection, target: Target) -> list[Probe]:
+    """Run every probe in the open transaction, each pushed variant in its own savepoint."""
+    test_reference = await probe_test_reference(connection, target)
+    test_expected = test_reference.expected
+    application_reference = await probe_application_reference(connection, target)
+    application_expected = application_reference.returned
+    return [
+        test_reference,
+        await probe_test_query(connection, "test query", target, test_expected),
+        await run_with(
+            connection,
+            FORCE_HNSW,
+            lambda: probe_test_query(connection, "test query, HNSW forced", target, test_expected),
+        ),
+        await run_with(
+            connection,
+            (*FORCE_HNSW, STRICT_ORDER),
+            lambda: probe_test_query(
+                connection,
+                "test query, HNSW forced, iterative_scan=strict_order",
+                target,
+                test_expected,
+            ),
+        ),
+        application_reference,
+        await probe_application(connection, "application L0", target, application_expected),
+        await run_with(
+            connection,
+            FORCE_HNSW,
+            lambda: probe_application(
+                connection, "application L0, HNSW forced", target, application_expected
+            ),
+        ),
+    ]
+
+
+async def probe_scenario(
+    engine: AsyncEngine, report: ScenarioReport, scenario: Scenario, target: Target | None
+) -> None:
+    """Add the target's saves unless they are committed already, run every probe, roll back."""
     async with engine.connect() as connection:
         transaction = await connection.begin()
         try:
             report.settings = await read_settings(connection)
-            user_id, expected = await add_target(connection)
+            if target is None:
+                target = await add_target(connection, scenario.target_saves)
             report.statistics = await read_statistics(connection)
-            report.probes.append(await probe_reference(connection, user_id, expected))
-            report.probes.append(
-                await probe_test_query(connection, "test query", user_id, expected)
-            )
-            report.probes.append(
-                await run_with(
-                    connection,
-                    FORCE_HNSW,
-                    lambda: probe_test_query(
-                        connection, "test query, HNSW forced", user_id, expected
-                    ),
-                )
-            )
-            report.probes.append(
-                await run_with(
-                    connection,
-                    (*FORCE_HNSW, "SET LOCAL hnsw.iterative_scan = strict_order"),
-                    lambda: probe_test_query(
-                        connection,
-                        "test query, HNSW forced, iterative_scan=strict_order",
-                        user_id,
-                        expected,
-                    ),
-                )
-            )
-            report.probes.append(
-                await probe_application(connection, "application L0", user_id, expected)
-            )
-            report.probes.append(
-                await run_with(
-                    connection,
-                    FORCE_HNSW,
-                    lambda: probe_application(
-                        connection, "application L0, HNSW forced", user_id, expected
-                    ),
-                )
-            )
+            report.probes = await run_probes(connection, target)
         finally:
             await transaction.rollback()
+
+
+async def commit_target(engine: AsyncEngine, saves: int) -> Target:
+    """Commit the target's saves and analyze, as for a real user's saves."""
+    async with engine.begin() as connection:
+        target = await add_target(connection, saves)
+    await maintain(engine, "ANALYZE saved_item")
+    return target
 
 
 async def run_scenario(
     admin_url: URL, name: str, volumes: Volumes, working_directory: Path
 ) -> ScenarioReport:
     """Create, migrate and set up a throwaway database, probe it and drop it."""
-    description, setup = SCENARIOS[name]
-    report = ScenarioReport(name=name, description=description)
+    scenario = SCENARIOS[name]
+    report = ScenarioReport(
+        name=name, description=scenario.description, target_saves=scenario.target_saves
+    )
     database_url = await asyncio.to_thread(create_database, admin_url)
     try:
         await asyncio.to_thread(run_alembic, database_url, working_directory, "upgrade", "head")
         engine = create_async_engine(database_url, poolclass=NullPool)
         try:
-            await setup(engine, volumes)
-            await probe_scenario(engine, report)
+            await scenario.setup(engine, volumes)
+            target = (
+                await commit_target(engine, scenario.target_saves)
+                if scenario.commit_target
+                else None
+            )
+            await probe_scenario(engine, report, scenario, target)
         finally:
             await engine.dispose()
     finally:
@@ -534,30 +683,77 @@ async def run_scenario(
     return report
 
 
-def render(reports: Sequence[ScenarioReport], volumes: Volumes) -> str:
-    """Write the reports as markdown."""
+def run_identity(volumes: Volumes, arguments: Sequence[str]) -> dict[str, Any]:
+    """Name what produced this output: the code, its arguments and when it ran."""
+    return {
+        "generated_at": datetime.now(UTC).isoformat(),
+        "git_head": git_output(REPOSITORY_ROOT, "rev-parse", "HEAD"),
+        "git_changes": git_output(REPOSITORY_ROOT, "status", "--short"),
+        "arguments": list(arguments),
+        "volumes": asdict(volumes),
+    }
+
+
+def _id_lines(label: str, ids: Sequence[uuid.UUID]) -> list[str]:
+    if len(ids) <= IDS_SHOWN_IN_FULL:
+        shown = ", ".join(f"`{item_id}`" for item_id in ids) or "none"
+        return [f"- {label} ({len(ids)}): {shown}"]
+    first = ", ".join(f"`{item_id}`" for item_id in ids[:IDS_SHOWN_WHEN_LONG])
+    return [f"- {label} ({len(ids)}): {first}, … (all in the JSON output)"]
+
+
+def render_probe(probe: Probe) -> list[str]:
+    """Write one probe as markdown: counts, ids, statement and plan."""
+    verdict = "all expected rows" if not probe.missing else "MISSING ROWS"
+    order = "matches" if probe.returned == probe.expected else "differs"
     lines = [
-        f"# SAV-52 synthetic vector-recall experiment ({volumes.neighbours} neighbours, "
-        f"{volumes.later} later)",
+        f"### {probe.name}: {len(probe.returned)} of {len(probe.expected)} rows, "
+        f"order {order} ({verdict})",
         "",
     ]
+    lines += _id_lines("expected", probe.expected)
+    lines += _id_lines("returned", probe.returned)
+    lines += _id_lines("missing", probe.missing)
+    lines += _id_lines("returned but not expected", probe.unexpected)
+    lines += ["", "Statement:", "", "```sql", probe.statement, "```", "", "Plan:", ""]
+    lines += ["```", *probe.plan, "```", ""]
+    return lines
+
+
+def render(reports: Sequence[ScenarioReport], identity: dict[str, Any]) -> str:
+    """Write the reports as markdown."""
+    lines = ["# SAV-52 synthetic vector-recall experiment", ""]
+    lines += [f"- `{key}`: `{value}`" for key, value in identity.items()]
+    lines.append("")
     if reports:
         lines += ["## Settings", ""]
         lines += [f"- `{key}`: `{value}`" for key, value in reports[0].settings.items()]
         lines.append("")
     for report in reports:
         lines += [f"## {report.name}", "", report.description, ""]
+        lines += [f"- target saves: `{report.target_saves}`"]
         lines += [f"- {key}: `{value}`" for key, value in report.statistics.items()]
         lines.append("")
         for probe in report.probes:
-            verdict = "all expected rows" if not probe.missing else "MISSING ROWS"
-            lines.append(
-                f"### {probe.name}: {len(probe.returned)} of {len(probe.expected)} rows, "
-                f"order {'matches' if probe.returned == probe.expected else 'differs'} "
-                f"({verdict})"
-            )
-            lines += ["", "```", *probe.plan, "```", ""]
+            lines += render_probe(probe)
     return "\n".join(lines)
+
+
+def to_json(reports: Sequence[ScenarioReport], identity: dict[str, Any]) -> str:
+    """Write every report with its full id lists as JSON."""
+    scenarios = []
+    for report in reports:
+        probes = [
+            {
+                **{key: value for key, value in asdict(probe).items() if key != "plan"},
+                "plan": probe.plan,
+                "missing": probe.missing,
+                "unexpected": probe.unexpected,
+            }
+            for probe in report.probes
+        ]
+        scenarios.append({**asdict(report), "probes": probes})
+    return json.dumps({"run": identity, "scenarios": scenarios}, default=str, indent=2)
 
 
 def parse_arguments(arguments: Sequence[str]) -> argparse.Namespace:
@@ -566,6 +762,7 @@ def parse_arguments(arguments: Sequence[str]) -> argparse.Namespace:
     parser.add_argument("--neighbours", type=int, default=DEFAULT_NEIGHBOURS)
     parser.add_argument("--later-neighbours", type=int, default=DEFAULT_LATER_NEIGHBOURS)
     parser.add_argument("--scenario", action="append", choices=sorted(SCENARIOS))
+    parser.add_argument("--json", type=Path, help="also write every id and plan to this file")
     return parser.parse_args(arguments)
 
 
@@ -577,13 +774,16 @@ async def main(arguments: Sequence[str]) -> int:
         sys.stderr.write(f"Set {ADMIN_URL_VARIABLE} to a throwaway Postgres server.\n")
         return 2
     volumes = Volumes(neighbours=options.neighbours, later=options.later_neighbours)
+    identity = run_identity(volumes, arguments)
     reports = []
     with tempfile.TemporaryDirectory() as working_directory:
         for name in options.scenario or list(SCENARIOS):
             reports.append(
                 await run_scenario(make_url(admin_url), name, volumes, Path(working_directory))
             )
-    sys.stdout.write(render(reports, volumes) + "\n")
+    if options.json is not None:
+        options.json.write_text(to_json(reports, identity) + "\n", encoding="utf-8")
+    sys.stdout.write(render(reports, identity).rstrip() + "\n")
     return 0
 
 

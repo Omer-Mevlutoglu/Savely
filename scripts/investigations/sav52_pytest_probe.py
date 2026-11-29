@@ -1,13 +1,25 @@
-r"""A pytest plugin that records why the vector-ranking test picked its plan (SAV-52).
+r"""A pytest plugin that records the vector-ranking test's actual plan and outcome (SAV-52).
 
-Load it with `-p scripts.investigations.sav52_pytest_probe`. Right before
-`test_items_are_ranked_by_embedding_similarity` opens its transaction, it reads the shared
-test database's statistics for `saved_item` (what the planner believes and what
-autovacuum did) and the plan Postgres picks for the test's query, and appends
-them with the test's outcome as one JSON line to `--sav52-log`.
+Load it with `-p scripts.investigations.sav52_pytest_probe`. For
+`test_items_are_ranked_by_embedding_similarity` only, it appends one JSON line
+to `--sav52-log` with:
+
+- `actual`: the plan of the test's own statement. While the test runs, the
+  plugin listens to every SQLAlchemy engine. When the test sends its ranking
+  query (`SELECT saved_item.id, saved_item.embedding … ORDER BY
+  saved_item.embedding <=> …`, after its rows are flushed), the plugin first
+  runs `EXPLAIN (ANALYZE, BUFFERS)` of exactly that statement with exactly its
+  parameters, on the same connection and in the same transaction. The query
+  only reads, so running it once more does not change what the test sees.
+- `surrogate`: what was recorded before the test's transaction opened, on a
+  separate connection: the table's statistics and the plan of `SELECT id …`
+  for a random user. Records written before this plugin captured `actual`
+  have only this part; it is not the test's plan.
+- the git head, whether the worktree had changes, the pytest arguments, and
+  the test's outcome with its complete failure output.
 
 `--sav52-before` optionally runs one maintenance step on the shared test
-database first, to show cause and effect inside the real suite:
+database before the target test, to show cause and effect inside the suite:
 
 - `analyze`: ANALYZE `saved_item`;
 - `vacuum`: VACUUM it while nothing else holds it, so its empty pages are cut off;
@@ -15,28 +27,36 @@ database first, to show cause and effect inside the real suite:
   test does, so its empty pages are kept.
 
 It only touches the throwaway database the test run created. It changes no
-test, fixture or assertion.
-
-    pytest -p scripts.investigations.sav52_pytest_probe --sav52-log probe.jsonl \\
-        --sav52-before vacuum-in-use tests/adapters tests/agent tests/api tests/config tests/db
+test, fixture or assertion. See `docs/investigations/sav-52-ranking-findings.md`
+for complete commands.
 """
 
 import asyncio
 import json
+import subprocess
 import uuid
-from collections.abc import Generator
+from collections.abc import Generator, Iterator, Sequence
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
-from sqlalchemy import URL, text
+from sqlalchemy import URL, event, text
+from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
+RECORD_FORMAT = "sav52-probe/2"
 TARGET_TEST = "test_items_are_ranked_by_embedding_similarity"
 QUESTION = "[0.9,0.1,0,0,0,0,0,0]"
 MAINTENANCE_CHOICES = ("none", "analyze", "vacuum", "vacuum-in-use")
+# Parts of the SQL SQLAlchemy compiles for the test's ranking query.
+TARGET_STATEMENT_PARTS = (
+    "SELECT saved_item.id, saved_item.embedding",
+    "WHERE saved_item.user_id =",
+    "ORDER BY saved_item.embedding <=>",
+)
 STATISTICS_QUERY = """
 SELECT t.relpages, t.reltuples, i.relpages AS hnsw_relpages, i.reltuples AS hnsw_reltuples,
        pg_relation_size('saved_item') / current_setting('block_size')::int AS blocks,
@@ -74,7 +94,8 @@ async def _maintain(database_url: URL, step: str) -> None:
         await engine.dispose()
 
 
-async def _observe(database_url: URL) -> dict[str, Any]:
+async def _observe_surrogate(database_url: URL) -> dict[str, Any]:
+    """Read statistics and a stand-in query's plan before the test's transaction opens."""
     engine = create_async_engine(database_url, poolclass=NullPool)
     try:
         async with engine.connect() as connection:
@@ -86,13 +107,11 @@ async def _observe(database_url: URL) -> dict[str, Any]:
                 ),
                 {"user_id": uuid.uuid4(), "question": QUESTION},
             )
-            ef_search = await connection.execute(
-                text("SELECT current_setting('hnsw.ef_search', true)")
-            )
             return {
+                "observed_at": datetime.now(UTC).isoformat(),
                 "statistics": {key: _jsonable(value) for key, value in statistics.items()},
                 "plan": [row[0] for row in plan],
-                "hnsw.ef_search": ef_search.scalar_one(),
+                "query": "SELECT id … random user_id, separate connection, before the test",
             }
     finally:
         await engine.dispose()
@@ -102,22 +121,82 @@ def _jsonable(value: object) -> object:
     return value.isoformat() if isinstance(value, datetime) else value
 
 
-@pytest.fixture(autouse=True)
-def sav52_probe(request: pytest.FixtureRequest) -> None:
-    """Run the chosen maintenance step and record the planner's view before the target test.
+def git_output(directory: Path, *arguments: str) -> str:
+    """Run a read-only git command in `directory` and return its output."""
+    completed = subprocess.run(
+        ["git", *arguments], cwd=directory, capture_output=True, text=True, check=True
+    )
+    return completed.stdout.strip()
 
-    Autouse fixtures are set up before the test's own fixtures, so this runs
-    before `db_session` opens the test's transaction.
+
+def _run_identity(config: pytest.Config) -> dict[str, Any]:
+    """Name the tree under test (pytest's root), which may not be this file's repository."""
+    return {
+        "rootpath": str(config.rootpath),
+        "git_head": git_output(config.rootpath, "rev-parse", "HEAD"),
+        "git_changes": git_output(config.rootpath, "status", "--short"),
+        "pytest_args": list(config.invocation_params.args),
+    }
+
+
+@dataclass
+class _ActualPlanCapture:
+    """Plans the test's own ranking statement on its connection, right before it runs."""
+
+    record: dict[str, Any] = field(default_factory=dict)
+
+    def __call__(
+        self,
+        connection: Connection,
+        _cursor: object,
+        statement: str,
+        parameters: Sequence[object],  # the driver's own form: a tuple for asyncpg
+        _context: object,
+        _executemany: bool,
+    ) -> None:
+        if "actual" in self.record or not all(part in statement for part in TARGET_STATEMENT_PARTS):
+            return
+        actual: dict[str, Any] = {
+            "observed_at": datetime.now(UTC).isoformat(),
+            "statement": statement,
+            "parameters": [str(value) for value in parameters],
+        }
+        cursor = connection.connection.cursor()
+        try:
+            cursor.execute(f"EXPLAIN (ANALYZE, BUFFERS) {statement}", parameters)
+            actual["plan"] = [row[0] for row in cursor.fetchall()]
+        except Exception as error:  # noqa: BLE001 - a probe must never change the test's outcome
+            actual["error"] = f"{type(error).__name__}: {error}"
+        finally:
+            cursor.close()
+        self.record["actual"] = actual
+
+
+@pytest.fixture(autouse=True)
+def sav52_probe(request: pytest.FixtureRequest) -> Iterator[None]:
+    """Record the surrogate view before the target test and capture its actual plan during it.
+
+    Autouse fixtures are set up before the test's own fixtures, so the
+    surrogate is read before `db_session` opens the test's transaction, and the
+    listener is in place when the test sends its query.
     """
     if request.node.name != TARGET_TEST:
+        yield
         return
     database_url: URL = request.getfixturevalue("migrated_database_url")
     step = request.config.getoption("--sav52-before")
     if step != "none":
         asyncio.run(_maintain(database_url, step))
-    record = {"observed_at": datetime.now(UTC).isoformat(), "before": step}
-    record.update(asyncio.run(_observe(database_url)))
+    record: dict[str, Any] = {"format": RECORD_FORMAT, "before": step}
+    record.update(_run_identity(request.config))
+    record["surrogate"] = asyncio.run(_observe_surrogate(database_url))
     request.node.stash[_RECORD_KEY] = record
+    capture = _ActualPlanCapture(record)
+    event.listen(Engine, "before_cursor_execute", capture)
+    try:
+        yield
+    finally:
+        event.remove(Engine, "before_cursor_execute", capture)
 
 
 @pytest.hookimpl(hookwrapper=True)
