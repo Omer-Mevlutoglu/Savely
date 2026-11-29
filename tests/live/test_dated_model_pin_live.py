@@ -54,7 +54,7 @@ from app.models.errors import ModelError
 from app.models.factory import ModelClients, build_model_clients, open_http_client
 from app.pipeline.media.storage import LocalMediaStore
 from app.pipeline.prompts import PIPELINE_PROMPTS
-from app.pipeline.steps.extract import Escalation, Extractor, PostText
+from app.pipeline.steps.extract import Escalation, ExtractionResult, Extractor, PostText
 from app.pipeline.steps.fetch import StoredMedia, UnavailableReason
 from app.types.registry import CONTENT_TYPES
 
@@ -248,8 +248,9 @@ def evidence_document(
 def _outcome(error: BaseException | None) -> str:
     if error is None:
         return "passed"
-    # Model errors never quote request or response content (app/models/errors.py).
-    detail = f": {error}" if isinstance(error, ModelError) else ""
+    # Model errors never quote request or response content (app/models/errors.py),
+    # and `assert_accepted` names only counts and ids.
+    detail = f": {error}" if isinstance(error, ModelError | AssertionError) else ""
     return f"failed with {type(error).__name__}{detail}"
 
 
@@ -279,9 +280,28 @@ async def clients(recorder: RoutingRecorder) -> AsyncIterator[ModelClients]:
         yield build_model_clients(settings, http_client)
 
 
-async def test_one_extraction_on_the_undated_text_model_passes_the_provider_pin(
-    clients: ModelClients, recorder: RoutingRecorder, tmp_path: Path
+async def run_live_extraction(
+    clients: ModelClients,
+    recorder: RoutingRecorder,
+    media_directory: Path,
+    evidence_path: Path | None,
 ) -> None:
+    """Run the extraction, check every acceptance condition, then record the evidence.
+
+    The outcome is decided only after every check, inside the same protected
+    block, so the evidence never says `passed` when pytest fails. A failure is
+    recorded and then raised again.
+
+    Args:
+        clients: The model clients; the text model is the one checked.
+        recorder: The HTTP hook that kept the anonymized OpenRouter answers.
+        media_directory: An empty folder for the extract step's media store.
+        evidence_path: Where to write the evidence as JSON, if anywhere.
+
+    Raises:
+        AssertionError: If an acceptance condition does not hold.
+        ModelError: If the extraction failed, for example on the provider pin.
+    """
     values = env_example_values()
     text_model = CountingGenerator(clients.text_generator)
     extractor = Extractor(
@@ -289,33 +309,54 @@ async def test_one_extraction_on_the_undated_text_model_passes_the_provider_pin(
         clients.escalation_generator,
         CONTENT_TYPES,
         PIPELINE_PROMPTS,
-        LocalMediaStore(tmp_path),
+        LocalMediaStore(media_directory),
         temperature=float(values["EXTRACTION_TEMPERATURE"]),
         max_output_tokens=int(values["EXTRACTION_MAX_OUTPUT_TOKENS"]),
     )
-
     error: BaseException | None = None
     try:
         result = await extractor.extract(PLACE_TYPE, INVENTED_POST, NO_MEDIA)
+        assert_accepted(text_model.replies, result, values["TEXT_MODEL_PROVIDER_NAME"])
     except BaseException as raised:
         error = raised
         raise
     finally:
-        commit = await asyncio.to_thread(checked_out_commit)
-        evidence = json.dumps(
-            evidence_document(values, recorder.exchanges, _outcome(error), commit),
-            ensure_ascii=False,
-            indent=2,
-        )
-        logger.info("dated_model_pin_evidence %s", evidence)
-        evidence_path = os.environ.get(EVIDENCE_PATH_VARIABLE)
-        if evidence_path:
-            await asyncio.to_thread(
-                Path(evidence_path).write_text, evidence + "\n", encoding="utf-8"
-            )
+        await record_evidence(values, recorder.exchanges, _outcome(error), evidence_path)
 
-    assert len(text_model.replies) == 1, "expected exactly one text-model call"
-    reply = text_model.replies[0]
-    assert reply.provider is not None
-    assert reply.provider.casefold() == values["TEXT_MODEL_PROVIDER_NAME"].casefold()
-    assert result.escalation in {Escalation.NOT_NEEDED, Escalation.NO_MEDIA}
+
+def assert_accepted(
+    replies: list[GenerationResult], result: ExtractionResult, provider_name: str
+) -> None:
+    """Check the acceptance conditions, naming only counts and ids when one fails."""
+    text_model_calls = len(replies)
+    assert text_model_calls == 1, "expected exactly one text-model call"
+    served_by = replies[0].provider
+    assert served_by is not None, "the reply names no serving provider"
+    assert served_by.casefold() == provider_name.casefold(), "another provider served the reply"
+    escalation = result.escalation
+    assert escalation in {Escalation.NOT_NEEDED, Escalation.NO_MEDIA}, "the escalation ran"
+
+
+async def record_evidence(
+    values: dict[str, str],
+    exchanges: list[dict[str, object]],
+    outcome: str,
+    evidence_path: Path | None,
+) -> None:
+    """Log the evidence and write it to `evidence_path`, if given."""
+    commit = await asyncio.to_thread(checked_out_commit)
+    evidence = json.dumps(
+        evidence_document(values, exchanges, outcome, commit), ensure_ascii=False, indent=2
+    )
+    logger.info("dated_model_pin_evidence %s", evidence)
+    if evidence_path is not None:
+        await asyncio.to_thread(evidence_path.write_text, evidence + "\n", encoding="utf-8")
+
+
+async def test_one_extraction_on_the_undated_text_model_passes_the_provider_pin(
+    clients: ModelClients, recorder: RoutingRecorder, tmp_path: Path
+) -> None:
+    evidence_path = os.environ.get(EVIDENCE_PATH_VARIABLE)
+    await run_live_extraction(
+        clients, recorder, tmp_path, Path(evidence_path) if evidence_path else None
+    )

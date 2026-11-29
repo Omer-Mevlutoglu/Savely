@@ -1,7 +1,8 @@
 """The live dated model pin check is gated and keeps only anonymized evidence (SAV-50).
 
-It never runs in CI or without the opt-in and a key, and its evidence holds
-routing ids and statuses only.
+It never runs in CI or without the opt-in and a key, its evidence holds
+routing ids and statuses only, and the evidence's outcome agrees with pytest's:
+the check's body runs here offline over fake model clients.
 
 Offline: the live module is run in this pytest process with `pytester`, with
 building model clients and sending HTTP replaced by stubs that record any use.
@@ -9,6 +10,7 @@ Nothing here calls a model or any other external service, and the key is
 synthetic.
 """
 
+import dataclasses
 import json
 import sys
 from collections.abc import Iterator
@@ -18,15 +20,22 @@ import httpx
 import pytest
 
 import app.models.factory
+from app.models.base import GenerationResult
+from app.models.errors import ModelError, ProviderPinViolationError
+from app.models.factory import ModelClients
+from app.models.fakes import FakeClassifier, FakeEmbedder, FakeGenerator, FakeTranscriber
 from tests.live.test_dated_model_pin_live import (
     ENV_EXAMPLE,
+    RoutingRecorder,
     anonymized_exchange,
     env_example_model_settings,
     env_example_values,
     evidence_document,
     live_run_blocker,
+    run_live_extraction,
 )
 from tests.models.support import load_fixture
+from tests.pipeline.support import place_extraction, structured_reply
 
 pytest_plugins = ["pytester"]
 
@@ -216,3 +225,88 @@ def test_the_evidence_document_names_its_provenance_and_holds_no_key(
     assert provenance["configured_model"] == values["TEXT_MODEL"]
     assert provenance["language"] == "en"
     assert SYNTHETIC_KEY not in json.dumps(document)
+
+
+FAKE_EMBEDDING_DIMENSION = 8
+VALID_PLACE = place_extraction(("Example Noodle Bar", "ramen"))
+
+
+def fake_clients(text_model_answer: GenerationResult | ModelError) -> ModelClients:
+    """Model clients whose text model gives one scripted answer and that call nothing else."""
+    return ModelClients(
+        classifier=FakeClassifier(),
+        transcriber=FakeTranscriber([]),
+        text_generator=FakeGenerator([text_model_answer]),
+        escalation_generator=FakeGenerator([]),
+        embedder=FakeEmbedder(FAKE_EMBEDDING_DIMENSION),
+    )
+
+
+def served_by(provider: str | None) -> GenerationResult:
+    return dataclasses.replace(structured_reply(VALID_PLACE), provider=provider)
+
+
+def recorded_outcome(evidence_path: Path) -> str:
+    outcome = json.loads(evidence_path.read_text(encoding="utf-8"))["outcome"]
+    assert isinstance(outcome, str)
+    return outcome
+
+
+async def test_a_valid_extraction_without_provider_evidence_fails_and_says_so(
+    tmp_path: Path,
+) -> None:
+    evidence_path = tmp_path / "evidence.json"
+
+    with pytest.raises(AssertionError, match="names no serving provider"):
+        await run_live_extraction(
+            fake_clients(served_by(None)), RoutingRecorder(), tmp_path, evidence_path
+        )
+
+    outcome = recorded_outcome(evidence_path)
+    assert outcome.startswith("failed with AssertionError")
+    assert "names no serving provider" in outcome
+    assert "passed" not in outcome
+
+
+async def test_an_extraction_served_by_another_provider_fails_and_says_so(
+    tmp_path: Path,
+) -> None:
+    evidence_path = tmp_path / "evidence.json"
+
+    with pytest.raises(AssertionError, match="another provider"):
+        await run_live_extraction(
+            fake_clients(served_by("DeepInfra")), RoutingRecorder(), tmp_path, evidence_path
+        )
+
+    assert recorded_outcome(evidence_path).startswith("failed with AssertionError")
+
+
+async def test_a_refused_reply_fails_and_records_the_pin_violation(tmp_path: Path) -> None:
+    evidence_path = tmp_path / "evidence.json"
+    refusal = ProviderPinViolationError(
+        operation="generate",
+        model="deepseek/deepseek-v4.1-flash",
+        expected_provider="CoreWeave",
+        actual_provider=None,
+        actual_model="deepseek/deepseek-v4.1-flash-20000101",
+        problem="the selected endpoint serves another model",
+    )
+
+    with pytest.raises(ProviderPinViolationError):
+        await run_live_extraction(fake_clients(refusal), RoutingRecorder(), tmp_path, evidence_path)
+
+    outcome = recorded_outcome(evidence_path)
+    assert outcome.startswith("failed with ProviderPinViolationError: ")
+    assert "model 'deepseek/deepseek-v4.1-flash-20000101'" in outcome
+
+
+async def test_an_extraction_served_by_the_pinned_provider_passes_and_says_so(
+    tmp_path: Path,
+) -> None:
+    evidence_path = tmp_path / "evidence.json"
+
+    await run_live_extraction(
+        fake_clients(served_by("coreweave")), RoutingRecorder(), tmp_path, evidence_path
+    )
+
+    assert recorded_outcome(evidence_path) == "passed"

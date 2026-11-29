@@ -20,6 +20,11 @@ another id, or its canonical slug is the id itself. A record that cannot be
 read (a network failure or timeout, another status, a malformed body) is a
 `ModelRecordError`, never a `None`, so the caller can fail closed.
 
+`is_dated_model_id` tells a configured id that is itself a snapshot
+(`...-20260910`) from a routable one. It only ever narrows: a dated configured
+id is matched exactly and its record is never read, whatever the record would
+say. It never makes a served id acceptable.
+
 Each id is read once and then kept for the life of the process.
 `refresh=True` reads it again, for when OpenRouter may have moved the model to
 a newer snapshot. There are no retries here: a failed read is reported at once.
@@ -27,6 +32,7 @@ a newer snapshot. There are no retries here: a failed read is reported at once.
 
 import asyncio
 import logging
+import re
 from http import HTTPStatus
 from urllib.parse import quote
 
@@ -40,6 +46,26 @@ logger = logging.getLogger(__name__)
 MODEL_RECORD_PATH = "/model/"
 # A model id is `author/slug`; its slash is part of the path.
 _MODEL_ID_SAFE_CHARACTERS = "/"
+# OpenRouter's canonical slugs end in `-YYYYMMDD` ("List available models",
+# read 28 Nov 2026). ASCII digits only; no calendar check, so the test errs
+# toward treating an id as dated, which only makes the pin stricter.
+_DATE_SUFFIX_SEPARATOR = "-"
+_DATE_SUFFIX = re.compile(r"[0-9]{8}")
+
+
+def is_dated_model_id(model: str) -> bool:
+    """Return whether a model id ends in a snapshot date, as `...-20260910` does.
+
+    Use it only to keep a configured snapshot exact: never to accept a served id.
+
+    Args:
+        model: A model id.
+
+    Returns:
+        Whether the id's last `-`-separated part is eight ASCII digits.
+    """
+    _, separator, suffix = model.rpartition(_DATE_SUFFIX_SEPARATOR)
+    return bool(separator) and _DATE_SUFFIX.fullmatch(suffix) is not None
 
 
 class ModelRecordError(Exception):

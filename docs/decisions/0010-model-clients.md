@@ -95,13 +95,17 @@ On 24 Nov 2026 every extraction failed with `ProviderPinViolationError`: the req
 **The rule.** A model id in the selected endpoint or in any attempt names the configured model only when it is:
 
 - exactly `TEXT_MODEL`; or
-- the `canonical_slug` of `TEXT_MODEL`'s own model record: the record's `id` must be `TEXT_MODEL` and its `canonical_slug` must differ from it.
+- if `TEXT_MODEL` is not itself dated, the `canonical_slug` of `TEXT_MODEL`'s own model record: the record's `id` must be `TEXT_MODEL` and its `canonical_slug` must differ from it.
 
-No spelling rule is involved: a fabricated date (`-20000101`), another snapshot the record does not name, a suffix (`-pro`), another letter case or a sibling model is refused. A dated `TEXT_MODEL` has no record of its own (404), so nothing but the exact id passes and a pinned snapshot stays pinned. The provider is checked as before, on the selected endpoint and every attempt, before the record is ever read, and every other rule above is unchanged. An attempt history that mixes the configured id and its linked dated id is accepted: both name the same model.
+No spelling rule decides what is accepted: a fabricated date (`-20000101`), another snapshot the record does not name, a suffix (`-pro`), another letter case or a sibling model is refused.
+
+**A dated `TEXT_MODEL` is always exact.** A configured id whose last `-`-separated part is eight ASCII digits (`...-20260910`, the form of every `canonical_slug` in OpenRouter's docs and records) is a pinned snapshot. Its model record is never read, so nothing the catalog answers, whether a record linking a newer snapshot, a 404 (today's answer for the dated id), an outage or a timeout, can widen it: only the exact id passes, on the selected endpoint and every attempt (`is_dated_model_id` in `app/models/openrouter/catalog.py`). This test only narrows: it never makes a served id acceptable, and it has no calendar check, so it errs toward treating an id as dated.
+
+The provider is checked as before, on the selected endpoint and every attempt, before the record is ever read, and every other rule above is unchanged. The provider is checked as before, on the selected endpoint and every attempt, before the record is ever read, and every other rule above is unchanged. An attempt history that mixes the configured id and its linked dated id is accepted: both name the same model.
 
 **How the record is read** (`app/models/openrouter/catalog.py`, `ModelCatalog`):
 
-- **Only when needed.** A reply that names exactly `TEXT_MODEL`, or that fails for any reason other than the model id (another provider, missing or unproven routing), never triggers a read.
+- **Only when needed.** Never for a dated `TEXT_MODEL`. A reply that names exactly `TEXT_MODEL`, or that fails for any reason other than the model id (another provider, missing or unproven routing), never triggers a read.
 - **Transport.** One `GET {OPENROUTER_BASE_URL}/model/{TEXT_MODEL}` on the shared HTTP client, with the OpenRouter key it already carries. The endpoint is public; no new service, setting or dependency.
 - **Timeout:** `TEXT_TIMEOUT_SECONDS`, the text model's own limit. **No retries of its own:** the shared transport only posts, and is not changed here. A failed read fails the reply, and the pipeline's job retry (`ModelError` is retryable) reads it again on the next try.
 - **Caching.** The link is kept in memory for the life of the process, per model id, behind a lock, so concurrent replies cause one read. If a reply names a dated id that the kept link does not match, the record is read once more before the reply is refused, so a move to a newer snapshot is picked up without a restart. A refused reply can therefore cost one extra read; a passing one costs none after the first.

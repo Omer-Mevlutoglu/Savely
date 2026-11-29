@@ -335,17 +335,38 @@ async def test_an_explicitly_dated_configured_id_matches_itself_without_a_record
     assert records.requests == []
 
 
-@pytest.mark.parametrize("served_model", [UNDATED_MODEL, NEWER_SNAPSHOT])
-async def test_an_explicitly_dated_configured_id_refuses_any_other_id(
-    connect: Connect, served_model: str
+DATED_CONFIG_RECORDS = {
+    "record-links-newer": [found(record_with(id=DATED_MODEL, canonical_slug=NEWER_SNAPSHOT))],
+    "no-record": [not_found()],
+    "record-unavailable": [(503, {})],
+    "record-timeout": [httpx.ConnectTimeout("synthetic")],
+}
+
+
+@pytest.mark.parametrize("answers", DATED_CONFIG_RECORDS.values(), ids=DATED_CONFIG_RECORDS.keys())
+@pytest.mark.parametrize(
+    ("change", "problem"),
+    [
+        (served_as(NEWER_SNAPSHOT), "the selected endpoint serves another model"),
+        (served_as(UNDATED_MODEL), "the selected endpoint serves another model"),
+        (earlier_attempt("CoreWeave", NEWER_SNAPSHOT), "the router tried another model"),
+        (earlier_attempt("CoreWeave", UNDATED_MODEL), "the router tried another model"),
+    ],
+    ids=["newer-selected", "undated-selected", "newer-attempt", "undated-attempt"],
+)
+async def test_an_explicitly_dated_configured_id_stays_exact_whatever_the_record_says(
+    connect: Connect,
+    answers: list[ModelRecordAnswer],
+    change: Callable[[dict[str, Any]], None],
+    problem: str,
 ) -> None:
-    reply = dated_reply(served_as(served_model))
-    async with pinned(connect, reply, [not_found()], model=DATED_MODEL) as (text_model, records):
-        with pytest.raises(ProviderPinViolationError, match="another model") as raised:
+    reply = dated_reply(change)
+    async with pinned(connect, reply, answers, model=DATED_MODEL) as (text_model, records):
+        with pytest.raises(ProviderPinViolationError, match=problem) as raised:
             await text_model.generate(QUESTION)
 
-    assert raised.value.actual_model == served_model
-    assert records.urls[0] == MODEL_RECORD_URL + "-20260910"
+    assert raised.value.actual_model in {NEWER_SNAPSHOT, UNDATED_MODEL}
+    assert records.requests == []
 
 
 async def test_the_refusal_names_the_served_model_not_the_provider(connect: Connect) -> None:

@@ -22,7 +22,8 @@ reply's routing metadata must prove that the pinned provider, and only it,
 handled the call. A reply without that proof is discarded with
 `ProviderPinViolationError`. The served model may be named by the configured id
 or by the dated id OpenRouter's model record links to it (`canonical_slug`,
-SAV-50). That record is read only when a reply names another model, through
+SAV-50). A configured id that is itself dated is matched exactly and never
+looked up. Otherwise the record is read only when a reply names another model, through
 `app.models.openrouter.catalog`, and read again once if the kept link does not
 match, in case OpenRouter moved the model to a newer snapshot. If it cannot be
 read, the reply is discarded. The top-level `provider` field is not part of
@@ -54,7 +55,7 @@ from app.models.errors import (
     ProviderRouteUnavailableError,
     SchemaOutputError,
 )
-from app.models.openrouter.catalog import ModelCatalog, ModelRecordError
+from app.models.openrouter.catalog import ModelCatalog, ModelRecordError, is_dated_model_id
 from app.models.openrouter.routing import (
     ROUTING_METADATA_ENABLED,
     ROUTING_METADATA_HEADER,
@@ -231,6 +232,9 @@ class ChatCompletionsGenerator(Generator):
         if pin is None or catalog is None:
             return selected_provider(body)
         outcome = self._route(body, pin, None)
+        if is_dated_model_id(self._call.model):
+            # A configured snapshot is matched exactly; no record can widen it.
+            return self._verified(pin, outcome)
         # Only a reply that names another model needs the model record: first
         # the kept link, then a fresh read in case the snapshot moved.
         for refresh in (False, True):
@@ -238,6 +242,9 @@ class ChatCompletionsGenerator(Generator):
                 break
             dated_id = await self._dated_id(catalog, pin, outcome, refresh=refresh)
             outcome = self._route(body, pin, dated_id)
+        return self._verified(pin, outcome)
+
+    def _verified(self, pin: ProviderPin, outcome: str | RouteEvidenceError) -> str:
         if isinstance(outcome, RouteEvidenceError):
             raise self._pin_violation(pin, outcome) from outcome
         return outcome
