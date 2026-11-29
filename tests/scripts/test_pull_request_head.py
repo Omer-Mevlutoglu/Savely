@@ -12,13 +12,23 @@ from pathlib import Path
 import pytest
 
 from scripts.ci.describe_revision import main as describe_main
-from scripts.ci.pull_request_head import MAIN_REF, main, validate_request
+from scripts.ci.pull_request_head import (
+    MAIN_REF,
+    PullRequestHeadError,
+    main,
+    prepare,
+    validate_request,
+)
 
 PULL_REQUEST = "29"
 UNKNOWN_PULL_REQUEST = "404"
 CI_WORKFLOW = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "ci.yml"
 MANUAL_RUN_EVENT = "workflow_dispatch"
 CI_JOBS = 4
+# Main moves on past the pull request's branch point by more than a shallow depth reaches.
+MAIN_COMMITS_AFTER_THE_ANCESTOR = 3
+# The depth the submitted conditional gave every manual run (fix round 2).
+SUBMITTED_SETTING = "${{ github.event_name == 'workflow_dispatch' && 0 || 2 }}"
 # actions/checkout fetches one commit unless told otherwise; 0 means all history.
 CHECKOUT_DEFAULT_DEPTH = 1
 FULL_HISTORY = 0
@@ -58,17 +68,18 @@ def isolated_git(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def origin(tmp_path: Path) -> Path:
-    """A remote with main, and a pull request whose head is a branch off main."""
+    """A remote whose main moved on three commits past an older, approved pull request head."""
     repository = tmp_path / "origin"
     repository.mkdir()
     git(repository, "init", "--quiet", "--initial-branch=main")
-    commit(repository, "app.py", "first\n")
+    commit(repository, "app.py", "the shared ancestor\n")
     git(repository, "switch", "--quiet", "-c", "feature")
     head = commit(repository, "feature.py", "feature\n")
     git(repository, "update-ref", f"refs/pull/{PULL_REQUEST}/head", head)
     git(repository, "switch", "--quiet", "main")
+    for number in range(1, MAIN_COMMITS_AFTER_THE_ANCESTOR + 1):
+        commit(repository, "app.py", f"main moved on: commit {number} after the ancestor\n")
     commit(repository, "ci.py", "main's checks\n")
-    commit(repository, "app.py", "main moved on after the pull request was opened\n")
     return repository
 
 
@@ -272,6 +283,7 @@ def test_every_ci_job_checks_out_all_history_for_a_manual_run() -> None:
     [
         # Numeric 0 is false in GitHub expressions, so this always gave depth 1.
         ("${{ github.event_name == 'workflow_dispatch' && 0 || 1 }}", MANUAL_RUN_EVENT, 1),
+        (SUBMITTED_SETTING, MANUAL_RUN_EVENT, 2),
         ("${{ github.event_name == 'workflow_dispatch' && '0' || 1 }}", MANUAL_RUN_EVENT, 0),
         ("${{ github.event_name == 'workflow_dispatch' && '0' || 1 }}", "pull_request", 1),
         ("0", MANUAL_RUN_EVENT, 0),
@@ -284,18 +296,39 @@ def test_checkout_depths_follow_github_expression_rules(
     assert checkout_depth(setting, event) == depth
 
 
-def test_a_shallow_checkout_cannot_merge_an_older_head_so_ci_must_fetch_all_history(
-    origin: Path,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
+@pytest.mark.parametrize(
+    "setting",
+    [SUBMITTED_SETTING, "${{ github.event_name == 'workflow_dispatch' && 0 || 1 }}"],
+)
+def test_the_submitted_shallow_checkout_cannot_merge_an_older_head_through_prepare(
+    setting: str, origin: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    depth = checkout_depth(setting, MANUAL_RUN_EVENT)
+    assert depth != FULL_HISTORY
     shallow = tmp_path / "shallow"
-    clone_like_ci(origin, shallow, CHECKOUT_DEFAULT_DEPTH)
+    clone_like_ci(origin, shallow, depth)
     monkeypatch.chdir(shallow)
     main_commit = git(shallow, "rev-parse", "HEAD")
 
-    assert run(head_of(origin)) == 1
+    with pytest.raises(PullRequestHeadError, match="have no common commit in this checkout"):
+        prepare(PULL_REQUEST, head_of(origin), MAIN_REF, "origin")
 
-    assert "have no common commit in this checkout" in capsys.readouterr().err
     assert git(shallow, "rev-parse", "HEAD") == main_commit
+
+
+def test_with_the_history_ci_yml_checks_out_prepare_merges_an_older_head(
+    origin: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workflow = CI_WORKFLOW.read_text(encoding="utf-8")
+    assert workflow_checkout_depths(workflow, MANUAL_RUN_EVENT) == [FULL_HISTORY] * CI_JOBS
+    clone = tmp_path / "job"
+    clone_like_ci(origin, clone, manual_run_depth())
+    monkeypatch.chdir(clone)
+    main_commit = git(clone, "rev-parse", "HEAD")
+    head = head_of(origin)
+
+    revision = prepare(PULL_REQUEST, head, MAIN_REF, "origin")
+
+    assert (revision.main, revision.head) == (main_commit, head)
+    assert git(clone, "rev-parse", "HEAD") == revision.merge
+    assert git(clone, "log", "-1", "--format=%P").split() == [main_commit, head]
