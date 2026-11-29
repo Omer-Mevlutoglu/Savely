@@ -1,0 +1,90 @@
+# The four checks of AGENTS.md §3, each a separate check on every pull request to
+# main and every push to main. Decision record 0019; how to read them:
+# docs/development.md, "Continuous integration".
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels its older run. Every push to main keeps its own run.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  format:
+    name: ruff format
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-project
+      - run: ruff format --check .
+
+  lint:
+    name: ruff check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-project
+      - run: ruff check --output-format=github .
+
+  types:
+    name: mypy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-project
+      - run: mypy app
+
+  tests:
+    name: pytest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      redis:
+        # The same image as docker-compose.yml.
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      TEST_DATABASE_ADMIN_URL: postgresql+asyncpg://postgres@localhost:5432/postgres
+      TEST_REDIS_URL: redis://localhost:6379/0
+      # Every skipped test fails the run, except the opt-in `live` tests (tests/skip_guard.py).
+      # LIVE_MODEL_TESTS is never set here, and no model key exists in CI.
+      FAIL_ON_SKIPPED_TESTS: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-project
+      - uses: ./.github/actions/test-services
+      # Coverage of app/ per file in the log; the run fails below
+      # [tool.coverage.report] fail_under in pyproject.toml.
+      - name: pytest with coverage
+        run: pytest --cov --cov-report=term-missing
+      - name: Coverage summary
+        if: ${{ !cancelled() }}
+        run: |
+          if [ -f .coverage ]; then
+            coverage report --format=markdown --fail-under=0 >> "$GITHUB_STEP_SUMMARY"
+          fi

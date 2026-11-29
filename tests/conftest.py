@@ -25,6 +25,10 @@ from tests.database import (
     run_alembic,
 )
 
+# pytester runs pytest inside a test, to check the skip guard. The skip guard makes
+# skipped tests fail when FAIL_ON_SKIPPED_TESTS=1, as in CI (tests/skip_guard.py).
+pytest_plugins = ["pytester", "tests.skip_guard"]
+
 REDIS_URL_VARIABLE = "TEST_REDIS_URL"
 TEST_DATABASE_URL = "postgresql+asyncpg://test_user:test_password@localhost:5432/test_db"
 TEST_REDIS_URL = "redis://localhost:6379/0"

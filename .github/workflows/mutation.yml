@@ -1,0 +1,136 @@
+# Mutation testing with mutmut: it changes app/ in small ways and expects a test to
+# fail. Report-only: surviving mutants never fail a job. Decision record 0019; how to
+# read a report: docs/development.md, "Continuous integration".
+#
+# - Pull requests: only the Python files under app/ that the pull request changes.
+# - Every Monday, and by hand (Actions → Mutation testing → Run workflow): all of app/.
+name: Mutation testing
+
+on:
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "23 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mutation-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  TEST_DATABASE_ADMIN_URL: postgresql+asyncpg://postgres@localhost:5432/postgres
+  TEST_REDIS_URL: redis://localhost:6379/0
+  # A mutant must meet the real database, Redis and ffmpeg, so a missing one fails
+  # the run instead of letting mutants survive. Only `live` tests skip.
+  FAIL_ON_SKIPPED_TESTS: "1"
+
+jobs:
+  changed-files:
+    name: mutation (changed files)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    steps:
+      # The merge commit and its first parent, the tip of main: their difference is
+      # what the pull request changes.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Find the changed Python files under app/
+        id: targets
+        run: |
+          git diff --name-only --diff-filter=AMR HEAD^1 HEAD > changed-files.txt
+          python3 -m scripts.ci.mutation_report targets changed-files.txt > mutant-patterns.txt
+          if [ -s mutant-patterns.txt ]; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+            cat mutant-patterns.txt
+          else
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            echo "This pull request changes no Python file under app/, so nothing is mutated." \
+              | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - if: steps.targets.outputs.found == 'true'
+        uses: ./.github/actions/setup-project
+      - if: steps.targets.outputs.found == 'true'
+        uses: ./.github/actions/test-services
+
+      # mutmut first runs the whole suite once to learn which tests reach which
+      # function, then tests only the changed files' mutants. At the time limit it
+      # stops and the report shows what it reached. Exit 124 is that time limit.
+      - name: Mutate the changed files (report-only, at most 25 minutes)
+        if: steps.targets.outputs.found == 'true'
+        run: |
+          mapfile -t patterns < mutant-patterns.txt
+          status=0
+          timeout --signal=INT --kill-after=2m 25m mutmut run "${patterns[@]}" || status=$?
+          if [ "$status" -eq 124 ]; then
+            echo "::warning title=Mutation testing::Stopped at the 25-minute limit; the report is partial."
+          elif [ "$status" -ne 0 ]; then
+            exit "$status"
+          fi
+
+      - if: ${{ !cancelled() && steps.targets.outputs.found == 'true' }}
+        uses: ./.github/actions/mutation-report
+        with:
+          title: "Mutation testing: changed files"
+          patterns-file: mutant-patterns.txt
+          diffs-in-summary: "30"
+          artifact-name: mutation-report-pr-${{ github.event.pull_request.number }}
+          retention-days: "14"
+
+  full:
+    name: mutation (all of app)
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    # GitHub stops any job after 6 hours. mutmut gets 5, the report the rest.
+    timeout-minutes: 350
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-project
+      - uses: ./.github/actions/test-services
+
+      - name: Mutate all of app/ (report-only, at most 5 hours)
+        run: |
+          status=0
+          timeout --signal=INT --kill-after=5m 300m mutmut run || status=$?
+          if [ "$status" -eq 124 ]; then
+            echo "::warning title=Mutation testing::Stopped at the 5-hour limit; the report is partial."
+          elif [ "$status" -ne 0 ]; then
+            exit "$status"
+          fi
+
+      - if: ${{ !cancelled() }}
+        uses: ./.github/actions/mutation-report
+        with:
+          title: "Mutation testing: all of app/"
+          diffs-in-summary: "30"
+          artifact-name: mutation-report-${{ github.run_id }}
+          retention-days: "90"

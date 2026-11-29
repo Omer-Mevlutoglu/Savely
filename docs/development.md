@@ -105,8 +105,11 @@ make check
 | `make lint` | `ruff check .` |
 | `make typecheck` | `mypy app` |
 | `make test` | `pytest` |
+| `make coverage` | `pytest` with the coverage report of `app/`, as CI runs it |
 
 Tests never call external services.
+
+A test that needs Postgres, Redis or ffmpeg is skipped when it is missing. Locally that is a convenience; in CI it would hide tests, so CI sets `FAIL_ON_SKIPPED_TESTS=1` and every skip except a `live` test fails the run (see [Continuous integration](#continuous-integration)).
 
 Two tests run the real `ffmpeg` and `ffprobe` on a clip they generate. They are **skipped** when the programs are not installed, and pytest lists them with the reason. Every other pipeline test uses a stand-in for them.
 
@@ -131,6 +134,76 @@ TEST_REDIS_URL=redis://localhost:6379/0 make test
 ```
 
 The tests use new random ids for every user and job, so they never touch each other's keys, and keys they leave expire. Use a Redis that holds nothing else: one test reads every key to check that "delete my data" erased a user's texts. No worker should be reading that Redis while the tests run. Both variables can be set in the same run.
+
+## Continuous integration
+
+GitHub Actions runs the same checks on every pull request to `main` and every push to `main`, on a machine nobody controls (decision record [0019](decisions/0019-ci-checks.md)). There are three workflows in `.github/workflows/`:
+
+| Workflow | Check name | What it does | Blocks a merge? |
+|---|---|---|---|
+| `CI` (`ci.yml`) | `ruff format` | `ruff format --check .` | When required |
+| | `ruff check` | `ruff check .` | When required |
+| | `mypy` | `mypy app` | When required |
+| | `pytest` | `pytest --cov --cov-report=term-missing` with Postgres, Redis and ffmpeg | When required |
+| `PR title` (`pr-title.yml`) | `PR title` | The title starts with `feat:`, `fix:`, `docs:`, `test:`, `refactor:` or `chore:` (a scope like `fix(search):` and `!` are allowed) | When required |
+| `Mutation testing` (`mutation.yml`) | `mutation (changed files)` | Mutates the pull request's changed files under `app/` | No, report-only |
+| | `mutation (all of app)` | Mutates all of `app/`, every Monday and by hand | No, report-only |
+
+Which checks block a merge is set in the repository's branch protection, by the owner. The names to require are the five above them: `ruff format`, `ruff check`, `mypy`, `pytest` and `PR title`.
+
+No workflow has a secret, a model key or `.env`. `LIVE_MODEL_TESTS` is never set, and the live tests skip themselves whenever `CI` is set. Each workflow may only read the repository, and each job has a time limit.
+
+### The pytest check
+
+The job builds `docker/postgres` (Postgres 16 with PostGIS and pgvector, the image `docker compose` uses), starts Redis 7 and installs ffmpeg, then runs the whole suite with:
+
+```bash
+TEST_DATABASE_ADMIN_URL=postgresql+asyncpg://postgres@localhost:5432/postgres
+TEST_REDIS_URL=redis://localhost:6379/0
+FAIL_ON_SKIPPED_TESTS=1
+```
+
+With `FAIL_ON_SKIPPED_TESTS=1`, a skipped test is reported as a failure (an `ERROR` when it skipped in a fixture or a `skipif`) that repeats the skip reason, for example `TEST_DATABASE_ADMIN_URL is not set, so tests that need Postgres are skipped`. Only tests marked `live` may skip. `tests/skip_guard.py` does this; the variable has no effect unless it is exactly `1`.
+
+**Coverage.** The log lists the coverage of every file in `app/` (statements, branches and the missing lines), and the job summary shows the same table. Coverage counts lines and branches. The run fails if the total is below `fail_under` in `pyproject.toml` (`[tool.coverage.report]`). The minimum was set just below the coverage measured on `main` when CI was added; raise it when coverage grows, never lower it to let a change pass.
+
+### Reading a mutation report
+
+Mutation testing checks that the tests would notice a bug. mutmut makes one small change at a time to the code in `app/` (a mutant), for example `<` becomes `<=`, `and` becomes `or`, or a string or number changes, then runs the tests that reach that function. If a test fails, the mutant is **killed**: good. If every test still passes, the mutant **survived**: no test checks that behaviour. Migrations are not mutated, because Alembic runs them in a separate process.
+
+On a pull request, the `mutation (changed files)` job mutates only the Python files under `app/` that the pull request adds or changes. It stops after 25 minutes and reports what it reached. It never fails because of survivors. It fails only when mutmut itself cannot run, for example because the unchanged code fails a test. The weekly run mutates all of `app/` for up to 5 hours.
+
+Open the run's **Summary** to read the report:
+
+- **Mutation score**: the share of tested mutants that were caught (killed, timed out or caught by the type checker).
+- **Status counts**: `survived` and `no tests` (no test even runs that function) are the gaps; `not checked` means the run stopped before it reached them.
+- **Weakest-tested modules**: modules with the most missed mutants.
+- **Surviving mutants**: the first 30 as diffs. Each diff shows the line that was changed and how.
+
+The artifact (`mutation-report-…`) has every result (`results.txt`), every survivor's diff (`survivors.diff`) and mutmut's totals (`mutmut-cicd-stats.json`).
+
+Not every survivor is a gap. A mutant that changes nothing a caller could notice (an **equivalent mutant**, for example a log message's wording or a default that is always overridden) cannot be killed. For a real gap, write a test that fails on the mutant and passes on the original code.
+
+### Run the same checks locally
+
+The CI test job, with your own database and Redis (see [Database tests](#database-tests) and [Redis tests](#redis-tests)), and ffmpeg installed:
+
+```bash
+make check                      # the four checks
+TEST_DATABASE_ADMIN_URL=postgresql+asyncpg://savely:change-me@localhost:5432/postgres \
+TEST_REDIS_URL=redis://localhost:6379/0 FAIL_ON_SKIPPED_TESTS=1 make coverage
+```
+
+Mutation testing on your machine, with the same two variables set (`make mutation` is all of `app/` and takes hours):
+
+```bash
+mutmut run "app.types.registry.x*"    # one module: its functions and methods
+mutmut results                        # every mutant that was not killed
+mutmut show "<mutant name>"           # the diff of one mutant
+mutmut browse                         # an interactive browser of the results
+```
+
+mutmut works in a copy of the code in `mutants/` (git-ignored) and starts with one full test run to learn which tests reach which function. Like `pytest`, it is a test run: one at a time on a shared machine. Delete `mutants/` to start again.
 
 ## Instagram webhook
 
@@ -803,11 +876,15 @@ app/
     migrations/       # Alembic environment and revisions
 alembic.ini           # Alembic configuration
 scripts/spikes/       # reproducible experiments behind decision records (see its README)
+scripts/ci/           # helpers the CI workflows run: the mutation report
 tests/                # pytest suite, in folders that mirror app/
 docker/postgres/      # Postgres 16 image with PostGIS and pgvector
 docker-compose.yml    # local stack: db, redis, api, worker, chat_worker
 Dockerfile            # the image of the API and the workers
-Makefile              # install, fmt, lint, typecheck, test, check, run, migrate, up, down
+Makefile              # install, fmt, lint, typecheck, test, coverage, mutation, check, run, migrate, up, down
+.github/
+  workflows/          # CI checks, PR title check and mutation testing (see "Continuous integration")
+  actions/            # steps the workflows share: set up the project, start the test services, report mutants
 README.md             # product front page for visitors
 assets/               # the logo
 docs/

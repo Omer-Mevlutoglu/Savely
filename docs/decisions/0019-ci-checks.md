@@ -1,0 +1,54 @@
+# 0019: CI checks, a coverage minimum and mutation testing
+
+- Status: proposed. Muhammed approved this ticket, its GitHub Actions workflows and the two development dependencies `pytest-cov` and `mutmut` on 29 Nov 2026 (SAV-24). The workflows take effect when the pull request is merged. Which checks block a merge is his branch-protection setting.
+- Date: 2026-11-29
+- Ticket: SAV-53
+
+## Context
+
+Until now every check ran only on Muhammed's Mac. The agents ran the suite and reported the numbers in comments, and pull requests on GitHub showed no checks at all. Muhammed wants checks that run on a machine nobody controls, on every pull request, that the agents can't argue with: "I don't trust the agents write their own tests".
+
+Two things made the local numbers weaker than they look:
+
+- Tests that need Postgres, Redis or ffmpeg skip themselves when those are missing, and the run still looks green.
+- A passing test suite does not show that the tests would notice a bug. Coverage shows that a line ran, not that a test checked its result.
+
+## Decision
+
+1. **GitHub Actions, three workflows** in `.github/workflows/`, on every pull request to `main` and every push to `main`:
+   - `ci.yml`: four jobs that show as four checks: `ruff format`, `ruff check`, `mypy` and `pytest`, the four checks of `AGENTS.md` §3. Python 3.12 on `ubuntu-24.04`; `.[dev]` is installed with pip, cached on `pyproject.toml`.
+   - `pr-title.yml`: the `PR title` check. A title must start with `feat:`, `fix:`, `docs:`, `test:`, `refactor:` or `chore:` (an optional scope and `!` are allowed), as `AGENTS.md` §2 requires of commits. The title is read from the event as data, without checking out the code.
+   - `mutation.yml`: mutation testing with mutmut (point 5).
+2. **The real test services, built from our own files.** The `pytest` job builds `docker/postgres`, the image `docker compose` uses, and runs it on the runner; Redis 7 (`redis:7-alpine`, as in Compose) is a service container; ffmpeg comes from Ubuntu's packages. GitHub's service containers can only run a published image, so Postgres is started with `docker run` in a step (`.github/actions/test-services`). Each run builds the image again, and the database CI tests against can't drift from the one developers run. Postgres trusts connections from the runner itself, so there is no password at all.
+3. **A skipped test fails CI.** `tests/skip_guard.py`, loaded by `tests/conftest.py`, reports every skip as a failure when `FAIL_ON_SKIPPED_TESTS=1`, with the original reason. Only tests marked `live` may skip: they need a paid model key, which CI never has, and they skip themselves whenever `CI` is set. CI sets the variable; locally it is off, so a developer without ffmpeg can still run the suite.
+4. **Coverage with a minimum.** `pytest-cov` measures line and branch coverage of `app/` on every CI run. The log lists every file with its missing lines and the job summary shows the table. The minimum (`fail_under` in `pyproject.toml`) is 93.8%. Two full runs of `main` with every test service, in a Linux container set up like the CI job, measured 94.03% and 94.12%. The difference came from code that only some runs reach (the stuck-item sweeper, vocabulary renormalization), so the margin is about two and a half times the gap between the two runs. The minimum is only ever raised.
+5. **Mutation testing, report-only.** mutmut 3 changes the code in `app/` one small step at a time and runs the tests that reach each changed function (`[tool.mutmut]` in `pyproject.toml`; migrations are not mutated, because Alembic runs them in a separate process).
+   - On a pull request, `mutation (changed files)` mutates only the Python files under `app/` that the pull request adds or changes (the merge commit against its first parent). It stops after 25 minutes and reports what it reached.
+   - Every Monday and by hand (`workflow_dispatch`), `mutation (all of app)` mutates all of `app/`, for up to 5 hours. The report is kept as an artifact for 90 days.
+   - The report (`scripts/ci/mutation_report.py`) goes into the job summary: the mutation score, the count per status, the weakest-tested modules, their missed mutants and the first 30 surviving mutants as diffs. The artifact has every result and every survivor's diff.
+   - Survivors never fail a job. The job fails only when mutmut can't run, for example when the unchanged code fails a test. Whether it should block later is Muhammed's decision.
+6. **Safe by default.** Every workflow may only read the repository (`contents: read`; the title check only `pull-requests: read`). A new push to a pull request cancels its older runs. Every job has a time limit. Every third-party action is pinned to a commit SHA with its version in a comment; the three shared steps are local composite actions in `.github/actions/`. No workflow has a secret, a model key, a Meta token or `.env`, and nothing sets `LIVE_MODEL_TESTS`. Nothing is uploaded outside GitHub.
+7. **The checks to require** in branch protection are `ruff format`, `ruff check`, `mypy`, `pytest` and `PR title`. The mutation jobs stay optional.
+
+## Alternatives
+
+- **A ready-made CI skill or template** (for example a generic "Python CI" workflow). It would run the four commands but none of what makes them trustworthy here: the Postgres image with both extensions, Redis, ffmpeg and the skip guard. Each project check would still have to be written by hand.
+- **mewt** (Trail of Bits, 2026) for mutation testing. It is a language-agnostic engine, but its listed languages are C++, Go, JavaScript/TypeScript, Rust, Solidity and Move, not Python, and it is a separate binary outside the `dev` extra. mutmut is made for Python: it runs pytest as it is, runs only the tests that reach a mutant, takes the mutants to run as name patterns (which is how a pull request runs only its changed files), and prints results that a small script turns into a report.
+- **Coverage only.** Cheaper, but coverage only shows that code ran. A test with no assertions gives full coverage. Mutation testing shows whether a test would fail if the code were wrong, which is the doubt behind this ticket.
+- **A published Postgres image** (`postgis/postgis`, `pgvector/pgvector`). Each ships only one of the two extensions (record 0001), and an image that ships both is a third-party image nobody here maintains.
+- **Failing on the skip count in pytest's summary.** It could only fail the whole run, without saying which test skipped and why. The guard turns each skip into a failure with its reason, and also catches a skipped module.
+- **A coverage minimum in every local `pytest` run** (`--cov-fail-under` in `addopts`). Running one test file would then fail on coverage. The minimum is in `[tool.coverage.report]`, so it applies wherever coverage is measured: CI and `make coverage`.
+- **Codecov or a similar service.** It would upload the code to a third party, which the ticket rules out. The job summary and the log show the same numbers.
+
+## Consequences
+
+- Pull requests show the five checks. They block a merge only once Muhammed requires them in branch protection.
+- **Open pull requests whose title has no Conventional Commits type** (titles like `SAV-49: …`) fail the `PR title` check until they are renamed, for example to `fix: keep the area of a place (SAV-49)`.
+- The suite already has flaky tests (SAV-37, SAV-51, SAV-52 and the timing tests). They will fail CI sometimes. They are reported, not skipped; a re-run is the workaround until their tickets are fixed.
+- A new test that skips without the `live` marker fails CI. A test that may skip in CI must be `live`, or the service it needs must be added to the job.
+- Adding a test service (for example a new external program) means adding it to `.github/actions/test-services`.
+- Coverage can't fall below 93.8% without failing `pytest`. Code that only some runs reach can move the total by about 0.1 point.
+- Mutation testing costs runner time: up to 25 minutes on a pull request that changes `app/`, and up to 5 hours a week. The public repository's Actions minutes are free. The full run starts from scratch every week; caching mutmut's results between runs is possible later.
+- mutmut runs several mutants at once against one Postgres and one Redis. A test that reads every Redis key can then see another mutant's keys and fail, which counts that mutant as killed. This can only hide a survivor, never report a false one.
+- GitHub turns off scheduled workflows in a repository with no activity for 60 days. The manual button still works.
+- Dependency versions are still lower bounds without a lock file (record 0001), so a CI run can pick up a newer tool than a developer has. A new ruff or mypy release can fail CI on code that passed before.
