@@ -1,6 +1,6 @@
 {
   "id": "gen-synthetic-0050",
-  "model": "deepseek/deepseek-v4.1-flash-20260910",
+  "model": "deepseek/deepseek-v4.1-flash",
   "object": "chat.completion",
   "created": 1795500000,
   "choices": [
@@ -33,13 +33,6 @@
           "selected": true
         }
       ]
-    },
-    "attempts": [
-      {
-        "provider": "CoreWeave",
-        "model": "deepseek/deepseek-v4.1-flash-20260910",
-        "status": 200
-      }
-    ]
+    }
   }
 }

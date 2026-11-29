@@ -169,8 +169,27 @@ CHAT_PATH = "/api/v1/chat/completions"
 RECORD_PATH = "/api/v1/model/deepseek/deepseek-v4.1-flash"
 
 
-def test_evidence_of_a_chat_completion_keeps_only_routing_fields() -> None:
+def test_the_recorded_fixture_is_exactly_what_the_evidence_kept() -> None:
+    """The fixture's routing fields are the live evidence's, so projecting them changes nothing."""
     body = load_fixture("dated_model/chat_completion_dated_model.json")
+
+    exchange = anonymized_exchange("POST", CHAT_PATH, 200, body)
+
+    assert exchange == {
+        "method": "POST",
+        "path": CHAT_PATH,
+        "status": 200,
+        "model": body["model"],
+        "object": body["object"],
+        "openrouter_metadata": body["openrouter_metadata"],
+    }
+    text = json.dumps(exchange)
+    for dropped in ("Example Roasters", "gen-synthetic", "usage", "choices"):
+        assert dropped not in text
+
+
+def test_evidence_of_a_chat_completion_keeps_only_routing_fields() -> None:
+    body = load_fixture("chat_completion_after_fallback.json")
 
     exchange = anonymized_exchange("POST", CHAT_PATH, 200, body)
 

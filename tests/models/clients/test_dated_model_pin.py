@@ -68,16 +68,29 @@ def selected_endpoint(body: dict[str, Any]) -> dict[str, Any]:
 
 
 def attempts(body: dict[str, Any]) -> list[dict[str, Any]]:
-    history: list[dict[str, Any]] = body["openrouter_metadata"]["attempts"]
+    """Return the attempt history, first writing the one attempt the reply stands for.
+
+    The recorded reply made one attempt and, as OpenRouter's guide allows, has
+    no `attempts` list. A test that edits the history starts from that attempt:
+    the selected endpoint, successful.
+    """
+    metadata = body["openrouter_metadata"]
+    if "attempts" not in metadata:
+        selected = selected_endpoint(body)
+        metadata["attempts"] = [
+            {"provider": selected["provider"], "model": selected["model"], "status": 200}
+        ]
+    history: list[dict[str, Any]] = metadata["attempts"]
     return history
 
 
 def served_as(model: str) -> Callable[[dict[str, Any]], None]:
-    """Make the selected endpoint and the attempt name `model`."""
+    """Make the selected endpoint, and the attempt history if the reply has one, name `model`."""
 
     def change(body: dict[str, Any]) -> None:
         selected_endpoint(body)["model"] = model
-        attempts(body)[0]["model"] = model
+        for attempt in body["openrouter_metadata"].get("attempts", []):
+            attempt["model"] = model
 
     return change
 
@@ -135,7 +148,12 @@ def generator(
 async def test_reply_under_the_dated_id_the_model_record_links_is_accepted(
     connect: Connect,
 ) -> None:
-    async with pinned(connect, dated_reply()) as (text_model, records):
+    reply = dated_reply()
+    # The recorded reply as it came: one attempt, no attempt list, the dated id
+    # only on the selected endpoint.
+    assert "attempts" not in reply["openrouter_metadata"]
+    assert selected_endpoint(reply)["model"] == DATED_MODEL
+    async with pinned(connect, reply) as (text_model, records):
         result = await text_model.generate(QUESTION)
 
     assert result.provider == "CoreWeave"
