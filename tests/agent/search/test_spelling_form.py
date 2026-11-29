@@ -1,10 +1,11 @@
 """The form in which a user's wording and their saved values are compared (SAV-49).
 
-Two spellings are the same value when they differ only in case, white space or
-Unicode composition, in any script. Dotted and dotless i (Turkish and
-Azerbaijani) are case variants of one letter. Marks that change a letter, such
-as ö or a Devanagari vowel sign, still count; the decision model handles
-spellings that differ in more than case.
+Two area spellings are the same value when they differ only in case (full
+Unicode case folding), white space or Unicode composition, in any script.
+Dotted and dotless i (Turkish and Azerbaijani) are case variants of one
+letter. Marks that change a letter, such as ö or a Devanagari vowel sign,
+still count; the decision model handles spellings that differ in more than
+case.
 """
 
 import pytest
@@ -22,6 +23,8 @@ from app.agent.search.normalization import spelling_form
         pytest.param("BEŞİKTAŞ", "Beşiktaş", id="turkish-upper-case"),
         pytest.param("ıstanbul", "Istanbul", id="dotless-small-i"),
         pytest.param("Straße", "STRASSE", id="german-sharp-s"),
+        pytest.param("Straße", "STRA\u1e9eE", id="german-capital-sharp-s"),
+        pytest.param("STRA\u1e9eE", "strasse", id="capital-sharp-s-folds-to-ss"),
         pytest.param("ΡΌΔΟΣ", "Ρόδος", id="greek-final-sigma"),
         pytest.param("Kadıköy", "Kadıköy", id="decomposed-and-composed"),
         pytest.param("  Moda\u00a0 ", "moda", id="white-space"),

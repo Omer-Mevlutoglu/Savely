@@ -3,21 +3,23 @@
 "beşilktaş" → Beşiktaş, "netflx" → Netflix, "bruklin" → Brooklyn
 (ARCHITECTURE §3.4 and §3.5, decision record 0005). For each wording:
 
-1. **Exact hit, no model call.** The wording equals a value in the user's
-   own saves in `spelling_form()`, or, in canonical form, a canonical value or
-   *verified* alias of the wording's vocabulary field. Candidate and rejected
-   aliases never count.
+1. **Exact hit, no model call.** The wording, in canonical form, equals a
+   value in the user's own saves (an area: in `spelling_form()`), or a
+   canonical value or *verified* alias of the wording's vocabulary field.
+   Candidate and rejected aliases never count.
 2. **Options.** Otherwise the user's own values are ranked: by meaning, through
    the vocabulary's embeddings, and by spelling. Values the wording was
-   rejected as an alias of are left out. A near value is only an option. Values
-   with the same spelling form are offered once.
+   rejected as an alias of are left out. A near value is only an option. An
+   area's spellings with the same spelling form are offered once.
 3. **Decision.** Gemini Decision 1 picks one option or "none of these". Only a
    pick at or above `FILTER_NORMALIZATION_MIN_PROBABILITY` is used.
 
-Saved values that are not normalized at indexing time, such as area hints, can
-hold one value in several spellings ("Kadıköy" and "kadıköy"). The result
+Area hints are stored as the post wrote them, so one user can have one area
+in several spellings ("Kadıköy" and "kadıköy"). For an area filter the result
 carries all of them (`NormalizedWording.spellings`), so the filter finds every
-save of the value, not only those of one spelling (SAV-49, decision record 0017).
+save of the area, not only those of one spelling. Every other slot keeps
+exactly one value: two collections "İzmir" and "izmir" stay two collections
+(SAV-49, decision record 0017).
 
 When nothing matches, the wording is kept as written. The filter then finds
 nothing, and the fallback ladder relaxes it (L2). Normalization never writes:
@@ -49,44 +51,50 @@ from app.config.retrieval import RetrievalSettings
 from app.models.base import ChoiceAnswer, ChoiceQuestion, Classifier, Embedder
 from app.models.errors import ModelError
 from app.pipeline.vocabulary.store import canonical_form, find_exact, rejected_value_ids
+from app.types.base import FilterKind
 
 logger = logging.getLogger(__name__)
 
 _QUESTION_KEY: Final = "value"
 _NO_MATCH_OPTION: Final = "none"
 _OPTION_PREFIX: Final = "value_"
-# Unicode lower-cases "İ" (capital I with a dot above) to "i" and this combining dot, and
-# decomposes it to "I" and this dot. Small "i" and dotless "ı" both upper-case to a plain
-# "I", so without the dot the four Turkish and Azerbaijani i's share one form.
+# Full Unicode case folding keeps Turkish and Azerbaijani i's apart: it folds "İ" (capital
+# I with a dot above) to "i" and this combining dot, "I" to "i", and leaves dotless "ı"
+# as it is. Dropping the dot after "i" and folding "ı" to "i" gives the four one form.
 _COMBINING_DOT_ABOVE: Final = "\u0307"
-_UNICODE_COMPATIBILITY_FORM: Final = "NFKC"
+_DOTLESS_SMALL_I: Final = "\u0131"
+_SMALL_I: Final = "i"
 _UNICODE_DECOMPOSED_FORM: Final = "NFD"
+_UNICODE_COMPATIBILITY_DECOMPOSED_FORM: Final = "NFKD"
 _UNICODE_COMPOSED_FORM: Final = "NFC"
 
 
 def spelling_form(wording: str) -> str:
-    """Return the form in which a wording and a value saved as written are compared.
+    """Return the form in which an area the user wrote and an area saved as written are compared.
 
     Two spellings share a form when they differ only in case, white space or
     Unicode composition, in any script: "Kadıköy", "kadıköy" and "KADIKÖY";
-    "İstanbul", "Istanbul" and "istanbul"; "Straße" and "STRASSE"; full- and
-    half-width forms. Dotted and dotless i are treated as case variants of one
-    letter, as in Turkish and Azerbaijani. Letters with marks keep them, so
-    "Kadikoy" and "Kadıköy" differ; the decision model handles such spellings.
+    "İstanbul", "Istanbul" and "istanbul"; "Straße", "STRASSE" and "STRAẞE";
+    full- and half-width forms. It is Unicode's compatibility caseless match
+    (full case folding, `NFKD(casefold(NFKD(casefold(NFD(x)))))`), with dotted
+    and dotless i treated as case variants of one letter, as in Turkish and
+    Azerbaijani. Letters with marks keep them, so "Kadikoy" and "Kadıköy"
+    differ; the decision model handles such spellings.
 
     Args:
         wording: Any wording, in any language.
 
     Returns:
-        The wording upper-cased and then lower-cased, with the dot of a capital
-        "İ" dropped, compatibility characters replaced, and each run of white
-        space made one space.
+        The folded wording, composed again, with each run of white space made
+        one space.
     """
-    compatible = unicodedata.normalize(_UNICODE_COMPATIBILITY_FORM, wording)
-    upper = unicodedata.normalize(_UNICODE_DECOMPOSED_FORM, compatible.upper())
-    undotted = upper.replace(f"I{_COMBINING_DOT_ABOVE}", "I")
-    lower = unicodedata.normalize(_UNICODE_COMPOSED_FORM, undotted).lower()
-    return " ".join(lower.split())
+    decomposed = unicodedata.normalize(_UNICODE_DECOMPOSED_FORM, wording)
+    folded = unicodedata.normalize(_UNICODE_COMPATIBILITY_DECOMPOSED_FORM, decomposed.casefold())
+    folded = unicodedata.normalize(_UNICODE_COMPATIBILITY_DECOMPOSED_FORM, folded.casefold())
+    undotted = folded.replace(f"{_SMALL_I}{_COMBINING_DOT_ABOVE}", _SMALL_I).replace(
+        _DOTLESS_SMALL_I, _SMALL_I
+    )
+    return " ".join(unicodedata.normalize(_UNICODE_COMPOSED_FORM, undotted).split())
 
 
 class NormalizationMethod(StrEnum):
@@ -114,10 +122,10 @@ class NormalizedWording:
         wording: What the user wrote.
         value: The value the filter uses.
         method: How the value was found.
-        spellings: Every spelling of `value` in the user's saves, `value`
-            first: the saved values with its `spelling_form()`, e.g.
-            ("Kadıköy", "kadıköy"). A filter on values saved as written
-            matches any of them. Just `value` when it came from the
+        spellings: For an area, every spelling of `value` in the user's
+            saves, `value` first: the saved areas with its `spelling_form()`,
+            e.g. ("Kadıköy", "kadıköy"); the area filter matches any of them.
+            Just `value` for every other slot, and when it came from the
             vocabulary or the wording was kept as written.
         probability: The decision model's probability for the value; `None`
             unless the decision model picked it.
@@ -194,12 +202,18 @@ class FilterNormalizer:
     async def _exact_hit(
         self, session: AsyncSession, wording: Wording, values: Sequence[str]
     ) -> NormalizedWording | None:
-        spellings = _spellings_by_form(values).get(spelling_form(wording.wording))
-        if spellings is not None:
-            return _result(wording, NormalizationMethod.SAVED_VALUE, spellings)
+        form = canonical_form(wording.wording)
+        if _matches_every_spelling(wording):
+            spellings = _spellings_by_form(values).get(spelling_form(wording.wording))
+            if spellings is not None:
+                return _result(wording, NormalizationMethod.SAVED_VALUE, spellings)
+        else:
+            for value in values:
+                if canonical_form(value) == form:
+                    return _result(wording, NormalizationMethod.SAVED_VALUE, (value,))
         if wording.vocabulary is None:
             return None
-        hit = await find_exact(session, wording.vocabulary, canonical_form(wording.wording))
+        hit = await find_exact(session, wording.vocabulary, form)
         if hit is None:
             return None
         return _result(wording, NormalizationMethod.VOCABULARY, (hit.value,))
@@ -212,13 +226,14 @@ class FilterNormalizer:
         )
         pending: list[_Pending] = []
         for wording, values in candidates:
-            spellings = await self._allowed_spellings(session, wording, values)
-            options = await self._options(session, wording, spellings, embeddings.get(wording.slot))
+            groups = await self._allowed_groups(session, wording, values)
+            options = await self._options(session, wording, groups, embeddings.get(wording.slot))
+            by_first = {group[0]: group for group in groups}
             pending.append(
                 _Pending(
                     wording=wording,
                     options=tuple(options),
-                    spellings={option: spellings[spelling_form(option)] for option in options},
+                    spellings={option: by_first[option] for option in options},
                 )
             )
         return pending
@@ -243,41 +258,46 @@ class FilterNormalizer:
             for wording, vector in zip(in_vocabulary, result.vectors, strict=True)
         }
 
-    async def _allowed_spellings(
+    async def _allowed_groups(
         self, session: AsyncSession, wording: Wording, values: Sequence[str]
-    ) -> dict[str, tuple[str, ...]]:
-        """Group the values that may be offered by spelling form, without rejected ones."""
-        if not values or wording.vocabulary is None:
-            return _spellings_by_form(values)
-        form = canonical_form(wording.wording)
-        rejected_ids = await rejected_value_ids(session, wording.vocabulary, form)
-        rejected = await vocabulary_values(session, rejected_ids)
-        excluded_forms = {canonical_form(value) for value in rejected}
-        # Saved values are compared in the same form as the vocabulary's, so "Restaurant"
-        # or " restaurant " is left out when the wording was rejected for "restaurant".
-        return _spellings_by_form(
-            [value for value in values if canonical_form(value) not in excluded_forms]
-        )
+    ) -> list[tuple[str, ...]]:
+        """List the values that may be offered, without rejected ones, each in its group.
+
+        An area's spellings with one spelling form make one group, offered by
+        its first spelling; every other value is a group of its own.
+        """
+        allowed = list(values)
+        if values and wording.vocabulary is not None:
+            form = canonical_form(wording.wording)
+            rejected_ids = await rejected_value_ids(session, wording.vocabulary, form)
+            rejected = await vocabulary_values(session, rejected_ids)
+            excluded_forms = {canonical_form(value) for value in rejected}
+            # Saved values are compared in the same form as the vocabulary's, so "Restaurant"
+            # or " restaurant " is left out when the wording was rejected for "restaurant".
+            allowed = [value for value in values if canonical_form(value) not in excluded_forms]
+        if _matches_every_spelling(wording):
+            return list(_spellings_by_form(allowed).values())
+        return [(value,) for value in dict.fromkeys(allowed)]
 
     async def _options(
         self,
         session: AsyncSession,
         wording: Wording,
-        spellings: dict[str, tuple[str, ...]],
+        groups: Sequence[tuple[str, ...]],
         embedding: tuple[float, ...] | None,
     ) -> list[str]:
-        """Rank the values to offer, one per spelling form, by its first spelling."""
-        if not spellings:
+        """Rank the values to offer, one per group, by the group's first value."""
+        if not groups:
             return []
         limit = self._settings.filter_normalization_max_options
         by_meaning: list[str] = []
         if wording.vocabulary is not None and embedding is not None:
             by_meaning = await self._rank_by_meaning(
-                session, wording.vocabulary, wording.slot, embedding, spellings, limit
+                session, wording.vocabulary, wording.slot, embedding, groups, limit
             )
         form = canonical_form(wording.wording)
         by_spelling = sorted(
-            (stored[0] for stored in spellings.values()),
+            (group[0] for group in groups),
             key=lambda value: (-_spelling_similarity(form, value), value),
         )
         return _interleave(by_meaning, by_spelling, limit)
@@ -288,24 +308,27 @@ class FilterNormalizer:
         field: str,
         slot: str,
         embedding: tuple[float, ...],
-        spellings: dict[str, tuple[str, ...]],
+        groups: Sequence[tuple[str, ...]],
         limit: int,
     ) -> list[str]:
         """Rank the allowed values by meaning, or return none if the database fails it.
 
         Vocabulary values are stored in canonical form, so each one found is
-        mapped back to the first spelling of its group. Ranking by meaning only
-        adds options; ranking by spelling still offers every allowed value. The
-        query runs in a savepoint, so a failure leaves the session usable for
-        the rest of the search.
+        mapped back to the first value of every group that has it. Ranking by
+        meaning only adds options; ranking by spelling still offers every
+        allowed value. The query runs in a savepoint, so a failure leaves the
+        session usable for the rest of the search.
         """
-        groups = {
-            canonical_form(value): stored for stored in spellings.values() for value in stored
-        }
+        firsts_by_form: dict[str, list[str]] = {}
+        for group in groups:
+            for value in group:
+                firsts = firsts_by_form.setdefault(canonical_form(value), [])
+                if group[0] not in firsts:
+                    firsts.append(group[0])
         try:
             async with session.begin_nested():
                 nearest = await nearest_vocabulary_values(
-                    session, field, embedding, among=list(groups), limit=limit
+                    session, field, embedding, among=list(firsts_by_form), limit=limit
                 )
         except DBAPIError as error:
             logger.warning(
@@ -313,7 +336,7 @@ class FilterNormalizer:
                 extra={"slot": slot, "error": type(error.orig).__name__},
             )
             return []
-        return [groups[value][0] for value in nearest]
+        return [first for value in nearest for first in firsts_by_form[value]]
 
     async def _decide(self, pending: _Pending) -> NormalizedWording:
         wording = pending.wording
@@ -385,6 +408,12 @@ def _result(
 
 def _unchanged(wording: Wording) -> NormalizedWording:
     return _result(wording, NormalizationMethod.UNCHANGED, (wording.wording,))
+
+
+def _matches_every_spelling(wording: Wording) -> bool:
+    """Whether the wording is for an area, whose values are saved as the post wrote them."""
+    search_filter = wording.search_filter
+    return search_filter is not None and search_filter.kind is FilterKind.AREA
 
 
 def _spellings_by_form(values: Sequence[str]) -> dict[str, tuple[str, ...]]:

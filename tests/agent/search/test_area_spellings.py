@@ -95,6 +95,7 @@ async def test_an_area_finds_both_saves_when_their_hints_differ_only_in_case(
         pytest.param(("İzmir", "Izmir"), "izmir", id="dotted-and-dotless-capital"),
         pytest.param(("Kadıköy", "KADIKÖY"), "kadıköy", id="dotless-small-and-capital"),
         pytest.param(("München", "MÜNCHEN"), "münchen", id="german"),
+        pytest.param(("Straße", "STRA\u1e9eE"), "Straße", id="german-capital-sharp-s"),
         pytest.param(("Ρόδος", "ΡΌΔΟΣ"), "ρόδος", id="greek-final-sigma"),
     ],
 )
@@ -169,3 +170,39 @@ async def test_another_users_spelling_is_never_matched(
 
     assert ids(result) == {mine.id}
     assert theirs.id not in ids(result)
+
+
+async def add_collection_post(session: AsyncSession, user: User, collection: str) -> SavedItem:
+    """A saved post in one of the user's collections."""
+    item = SavedItem(
+        user_id=user.id,
+        platform="instagram",
+        platform_post_id=f"synthetic-collection-{user.id.hex[:8]}-{collection}",
+        type="place",
+        category="restaurant",
+        collection=collection,
+        fields=place_fields(("Synthetic Venue", None, None)),
+        status=ItemStatus.DONE,
+        saved_at=NOW,
+    )
+    session.add(item)
+    await session.flush()
+    return item
+
+
+async def test_a_collection_keeps_the_exact_collection_asked_for(
+    db_session: AsyncSession, saves: Saves
+) -> None:
+    # Only areas match every spelling; two collections stay two collections.
+    dotted = await add_collection_post(db_session, saves.user, "İzmir")
+    await add_collection_post(db_session, saves.user, "izmir")
+
+    result = await build_retriever().search(
+        db_session, SearchQuery(user_id=saves.user.id, collection="İzmir")
+    )
+
+    collection = next(item for item in result.normalized if item.slot == "collection")
+    assert (collection.value, collection.method) == ("İzmir", NormalizationMethod.SAVED_VALUE)
+    assert collection.spellings == ("İzmir",)
+    assert ids(result) == {dotted.id}
+    assert result.level is FallbackLevel.NORMAL
