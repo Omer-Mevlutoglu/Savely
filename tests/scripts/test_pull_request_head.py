@@ -1,14 +1,34 @@
-"""The manual CI run for an existing pull request, on throwaway Git repositories."""
+"""The manual CI run for an existing pull request, on throwaway Git repositories.
 
+The CI job's checkout is cloned over `file://` with the depth that `ci.yml`
+really sets for a manual run, so a shallow checkout fails these tests the way it
+would fail on GitHub: the merge can't find the common ancestor.
+"""
+
+import re
 import subprocess
 from pathlib import Path
 
 import pytest
 
+from scripts.ci.describe_revision import main as describe_main
 from scripts.ci.pull_request_head import MAIN_REF, main, validate_request
 
 PULL_REQUEST = "29"
 UNKNOWN_PULL_REQUEST = "404"
+CI_WORKFLOW = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "ci.yml"
+MANUAL_RUN_EVENT = "workflow_dispatch"
+CI_JOBS = 4
+# actions/checkout fetches one commit unless told otherwise; 0 means all history.
+CHECKOUT_DEFAULT_DEPTH = 1
+FULL_HISTORY = 0
+CHECKOUT_STEP = re.compile(r"- uses: actions/checkout@.*?(?=\n\s+- |\Z)", re.DOTALL)
+FETCH_DEPTH = re.compile(r"fetch-depth:\s*(?P<value>.+)")
+# The one expression form the workflow may use: `event == 'x' && a || b`.
+EVENT_CONDITIONAL = re.compile(
+    r"^\$\{\{\s*github\.event_name == '(?P<event>\w+)'\s*&&\s*(?P<then>\S+)"
+    r"\s*\|\|\s*(?P<otherwise>\S+)\s*\}\}$"
+)
 
 
 def git(repository: Path, *arguments: str) -> str:
@@ -48,14 +68,69 @@ def origin(tmp_path: Path) -> Path:
     git(repository, "update-ref", f"refs/pull/{PULL_REQUEST}/head", head)
     git(repository, "switch", "--quiet", "main")
     commit(repository, "ci.py", "main's checks\n")
+    commit(repository, "app.py", "main moved on after the pull request was opened\n")
     return repository
+
+
+def _expression_value(token: str) -> int | str:
+    return token.strip("'") if token.startswith("'") else int(token)
+
+
+def _truthy(value: int | str) -> bool:
+    # GitHub expressions treat 0 and '' as false, but the string '0' as true.
+    return value not in (0, "")
+
+
+def checkout_depth(setting: str | None, event: str) -> int:
+    """The fetch depth actions/checkout uses for this `fetch-depth` setting and event."""
+    if setting is None:
+        return CHECKOUT_DEFAULT_DEPTH
+    conditional = EVENT_CONDITIONAL.match(setting)
+    if not conditional:
+        return int(_expression_value(setting))
+    then = _expression_value(conditional["then"])
+    otherwise = _expression_value(conditional["otherwise"])
+    chosen = then if event == conditional["event"] and _truthy(then) else otherwise
+    return int(chosen)
+
+
+def workflow_checkout_depths(workflow: str, event: str) -> list[int]:
+    """The fetch depth of every actions/checkout step of a workflow, for an event."""
+    depths = []
+    for step in CHECKOUT_STEP.findall(workflow):
+        setting = FETCH_DEPTH.search(step)
+        depths.append(checkout_depth(setting["value"].strip() if setting else None, event))
+    return depths
+
+
+def manual_run_depth() -> int:
+    depths = set(
+        workflow_checkout_depths(CI_WORKFLOW.read_text(encoding="utf-8"), MANUAL_RUN_EVENT)
+    )
+    assert len(depths) == 1, f"the CI jobs check out different depths: {depths}"
+    return depths.pop()
+
+
+def clone_like_ci(origin: Path, clone: Path, depth: int) -> None:
+    """Clone main over file://, as actions/checkout fetches it at this depth."""
+    shallow = [] if depth == FULL_HISTORY else ["--depth", str(depth)]
+    git(
+        clone.parent,
+        "clone",
+        "--quiet",
+        *shallow,
+        "--branch",
+        "main",
+        f"file://{origin}",
+        str(clone),
+    )
 
 
 @pytest.fixture
 def checkout(origin: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """The CI job's checkout of main, as the working directory."""
+    """The CI job's checkout of main, at ci.yml's depth for a manual run."""
     clone = tmp_path / "checkout"
-    git(tmp_path, "clone", "--quiet", str(origin), str(clone))
+    clone_like_ci(origin, clone, manual_run_depth())
     monkeypatch.chdir(clone)
     return clone
 
@@ -83,13 +158,20 @@ def test_the_approved_head_is_merged_into_main_and_reported(
     summary = capsys.readouterr().out
     assert f"approved head `{head}` verified at `refs/pull/{PULL_REQUEST}/head`" in summary
     assert f"merged into main `{main_commit}` as `{merge}`" in summary
+    assert describe_main(["--event", MANUAL_RUN_EVENT]) == 0
+    table = capsys.readouterr().out
+    assert f"| First parent: base (main) | `{main_commit}` |" in table
+    assert f"| Second parent: the merged head (the pull request's head) | `{head}` |" in table
+    assert (
+        f"| CI configuration from | main (`{main_commit}`); the merged head changes none" in table
+    )
 
 
 def test_every_job_of_a_run_tests_the_same_merge_commit(origin: Path, tmp_path: Path) -> None:
     merges = []
     for job in ("format", "pytest"):
         clone = tmp_path / job
-        git(tmp_path, "clone", "--quiet", str(origin), str(clone))
+        clone_like_ci(origin, clone, manual_run_depth())
         with pytest.MonkeyPatch.context() as patch:
             patch.chdir(clone)
             assert run(head_of(origin)) == 0
@@ -177,3 +259,43 @@ def test_malformed_inputs_are_named(pull_request: str, head: str, problem: str) 
 
 def test_well_formed_inputs_on_main_have_no_problems() -> None:
     assert validate_request("31", "b52c7d743f3937dfc33c85ec35abf3805fb9adc2", MAIN_REF) == []
+
+
+def test_every_ci_job_checks_out_all_history_for_a_manual_run() -> None:
+    workflow = CI_WORKFLOW.read_text(encoding="utf-8")
+
+    assert workflow_checkout_depths(workflow, MANUAL_RUN_EVENT) == [FULL_HISTORY] * CI_JOBS
+
+
+@pytest.mark.parametrize(
+    ("setting", "event", "depth"),
+    [
+        # Numeric 0 is false in GitHub expressions, so this always gave depth 1.
+        ("${{ github.event_name == 'workflow_dispatch' && 0 || 1 }}", MANUAL_RUN_EVENT, 1),
+        ("${{ github.event_name == 'workflow_dispatch' && '0' || 1 }}", MANUAL_RUN_EVENT, 0),
+        ("${{ github.event_name == 'workflow_dispatch' && '0' || 1 }}", "pull_request", 1),
+        ("0", MANUAL_RUN_EVENT, 0),
+        (None, MANUAL_RUN_EVENT, CHECKOUT_DEFAULT_DEPTH),
+    ],
+)
+def test_checkout_depths_follow_github_expression_rules(
+    setting: str | None, event: str, depth: int
+) -> None:
+    assert checkout_depth(setting, event) == depth
+
+
+def test_a_shallow_checkout_cannot_merge_an_older_head_so_ci_must_fetch_all_history(
+    origin: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    shallow = tmp_path / "shallow"
+    clone_like_ci(origin, shallow, CHECKOUT_DEFAULT_DEPTH)
+    monkeypatch.chdir(shallow)
+    main_commit = git(shallow, "rev-parse", "HEAD")
+
+    assert run(head_of(origin)) == 1
+
+    assert "have no common commit in this checkout" in capsys.readouterr().err
+    assert git(shallow, "rev-parse", "HEAD") == main_commit

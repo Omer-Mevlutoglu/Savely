@@ -103,12 +103,18 @@ def merge_into_main(pull_request: int, head: str) -> TestedRevision:
         The revision under test.
 
     Raises:
-        PullRequestHeadError: The head is already part of main, or it conflicts with it.
+        PullRequestHeadError: The head is already part of main, has no common commit with
+            it in this checkout, or conflicts with it.
     """
     main = _commit_of("HEAD")
     if _git("merge-base", "--is-ancestor", head, main, check=False).returncode == 0:
         raise PullRequestHeadError(
             f"{head} is already part of main ({main}); this run would only test main"
+        )
+    if _git("merge-base", main, head, check=False).returncode != 0:
+        raise PullRequestHeadError(
+            f"{head} and main ({main}) have no common commit in this checkout. A shallow "
+            "checkout hides it: the CI job must check out all history (fetch-depth: 0)"
         )
     name, email = MERGE_IDENTITY
     # The main commit's date makes the merge commit, and so its SHA, the same in every job.
@@ -140,7 +146,7 @@ def merge_into_main(pull_request: int, head: str) -> TestedRevision:
         _git("merge", "--abort", check=False)
         raise PullRequestHeadError(
             f"{head} does not merge cleanly into main ({main}); rebase or merge main into "
-            f"the pull request first:\n{merged.stdout.strip()}"
+            f"the pull request first:\n{merged.stdout.strip()}\n{merged.stderr.strip()}"
         )
     return TestedRevision(pull_request, head, main, _commit_of("HEAD"))
 
