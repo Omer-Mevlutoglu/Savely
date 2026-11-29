@@ -1,0 +1,158 @@
+== 2026-11-29T17:36:26Z before: setup check
+load: { 4.60 5.26 5.23 }
+swap: total = 10240.00M  used = 8715.75M  free = 1524.25M  (encrypted)
+memory: System-wide memory free percentage: 39%
+host runners: 82415 /bin/zsh -c … (another agent's shell command, redacted here: a grep over a file named pr32-pytest.log in SAV-53's run folder; not a test run)
+82434 /bin/zsh -c … (a second process with the same redacted command as 82415)
+container runners: none
+note 2026-11-29T17:36:37Z: the 17:36:26 'host runners' entry was a false positive (a SAV-53 agent's grep over a file named pr32-pytest.log, not a test run); the pattern now matches pytest/mutmut command words only
+== 2026-11-29T17:36:37Z before: step 1 (standalone experiment)
+load: { 4.34 5.19 5.20 }
+swap: total = 10240.00M  used = 8715.75M  free = 1524.25M  (encrypted)
+memory: System-wide memory free percentage: 40%
+host runners: none
+container runners: none
+== 2026-11-29T17:36:48Z before: step 1a: experiment, all scenarios
+load: { 3.75 5.03 5.15 }
+swap: total = 10240.00M  used = 8715.75M  free = 1524.25M  (encrypted)
+memory: System-wide memory free percentage: 41%
+host runners: none
+container runners: none
+== 2026-11-29T17:37:13Z before: step 1b: experiment, 40 later
+load: { 3.74 4.92 5.10 }
+swap: total = 10240.00M  used = 8707.75M  free = 1532.25M  (encrypted)
+memory: System-wide memory free percentage: 40%
+host runners: none
+container runners: none
+== 2026-11-29T17:37:29Z before: step 2: alone run 1
+load: { 3.99 4.89 5.09 }
+swap: total = 10240.00M  used = 8699.75M  free = 1540.25M  (encrypted)
+memory: System-wide memory free percentage: 40%
+host runners: none
+container runners: none
+== 2026-11-29T17:37:31Z before: step 2: alone run 2
+load: { 3.99 4.89 5.09 }
+swap: total = 10240.00M  used = 8699.75M  free = 1540.25M  (encrypted)
+memory: System-wide memory free percentage: 40%
+host runners: none
+container runners: none
+== 2026-11-29T17:37:32Z before: step 2: alone run 3
+load: { 3.99 4.89 5.09 }
+swap: total = 10240.00M  used = 8699.75M  free = 1540.25M  (encrypted)
+memory: System-wide memory free percentage: 40%
+host runners: none
+container runners: none
+== 2026-11-29T17:37:43Z before: step 3: sequence none-01
+load: { 3.46 4.75 5.03 }
+swap: total = 10240.00M  used = 8699.75M  free = 1540.25M  (encrypted)
+memory: System-wide memory free percentage: 41%
+host runners: none
+container runners: none
+== 2026-11-29T17:38:12Z before: step 3: sequence none-02
+load: { 3.09 4.53 4.94 }
+swap: total = 10240.00M  used = 8766.81M  free = 1473.19M  (encrypted)
+memory: System-wide memory free percentage: 36%
+host runners: none
+container runners: none
+== 2026-11-29T17:38:43Z before: step 3: sequence none-03
+load: { 3.07 4.41 4.88 }
+swap: total = 10240.00M  used = 8646.81M  free = 1593.19M  (encrypted)
+memory: System-wide memory free percentage: 37%
+host runners: none
+container runners: none
+== 2026-11-29T17:39:17Z before: step 3: sequence none-04
+load: { 3.27 4.30 4.82 }
+swap: total = 10240.00M  used = 9129.62M  free = 1110.38M  (encrypted)
+memory: System-wide memory free percentage: 42%
+host runners: none
+container runners: none
+== 2026-11-29T17:39:50Z before: step 3: sequence none-05
+load: { 3.74 4.29 4.80 }
+swap: total = 10240.00M  used = 9105.62M  free = 1134.38M  (encrypted)
+memory: System-wide memory free percentage: 42%
+host runners: none
+container runners: none
+== 2026-11-29T17:40:20Z before: step 3: sequence none-06
+load: { 3.45 4.16 4.73 }
+swap: total = 10240.00M  used = 9105.62M  free = 1134.38M  (encrypted)
+memory: System-wide memory free percentage: 41%
+host runners: none
+container runners: none
+== 2026-11-29T17:40:52Z before: step 3: sequence none-07
+load: { 3.93 4.21 4.73 }
+swap: total = 10240.00M  used = 9017.62M  free = 1222.38M  (encrypted)
+memory: System-wide memory free percentage: 38%
+host runners: none
+container runners: none
+== 2026-11-29T17:41:25Z before: step 3: sequence none-08
+load: { 3.95 4.18 4.70 }
+swap: total = 10240.00M  used = 9077.12M  free = 1162.88M  (encrypted)
+memory: System-wide memory free percentage: 41%
+host runners: none
+container runners: none
+== 2026-11-29T17:42:12Z before: step 3: sequence none-09
+load: { 4.29 4.24 4.69 }
+swap: total = 10240.00M  used = 9725.19M  free = 514.81M  (encrypted)
+memory: System-wide memory free percentage: 39%
+host runners: none
+container runners: none
+== 2026-11-29T17:42:51Z before: step 3: sequence none-10
+load: { 4.02 4.19 4.65 }
+swap: total = 10240.00M  used = 9717.19M  free = 522.81M  (encrypted)
+memory: System-wide memory free percentage: 36%
+host runners: none
+container runners: none
+== 2026-11-29T17:43:31Z before: step 3: sequence vacuum-1
+load: { 4.32 4.24 4.65 }
+swap: total = 10240.00M  used = 9709.19M  free = 530.81M  (encrypted)
+memory: System-wide memory free percentage: 38%
+host runners: none
+container runners: none
+== 2026-11-29T17:44:09Z before: step 3: sequence vacuum-2
+load: { 5.39 4.52 4.73 }
+swap: total = 10240.00M  used = 9709.19M  free = 530.81M  (encrypted)
+memory: System-wide memory free percentage: 36%
+host runners: none
+container runners: none
+== 2026-11-29T17:44:48Z before: step 3: sequence analyze-1
+load: { 4.77 4.45 4.69 }
+swap: total = 10240.00M  used = 9709.19M  free = 530.81M  (encrypted)
+memory: System-wide memory free percentage: 37%
+host runners: none
+container runners: none
+== 2026-11-29T17:45:28Z before: step 3: sequence vacuum-in-use-1
+load: { 5.07 4.58 4.73 }
+swap: total = 10240.00M  used = 9701.19M  free = 538.81M  (encrypted)
+memory: System-wide memory free percentage: 37%
+host runners: none
+container runners: none
+== 2026-11-29T17:46:43Z before: step 4: SAV-50 head run 1
+load: { 4.49 4.47 4.67 }
+swap: total = 10240.00M  used = 9701.19M  free = 538.81M  (encrypted)
+memory: System-wide memory free percentage: 38%
+host runners: none
+container runners: none
+== 2026-11-29T17:47:24Z before: step 4: SAV-50 head run 2
+load: { 4.31 4.47 4.66 }
+swap: total = 10240.00M  used = 9693.19M  free = 546.81M  (encrypted)
+memory: System-wide memory free percentage: 37%
+host runners: none
+container runners: none
+== 2026-11-29T17:48:04Z before: step 4: SAV-50 head run 3
+load: { 3.07 4.15 4.53 }
+swap: total = 10240.00M  used = 9685.19M  free = 554.81M  (encrypted)
+memory: System-wide memory free percentage: 37%
+host runners: none
+container runners: none
+== 2026-11-29T17:48:44Z before: step 4: SAV-50 head run 4
+load: { 3.14 4.00 4.46 }
+swap: total = 10240.00M  used = 9677.19M  free = 562.81M  (encrypted)
+memory: System-wide memory free percentage: 37%
+host runners: none
+container runners: none
+== 2026-11-29T17:50:21Z before: step 5: full suite
+load: { 2.84 3.69 4.29 }
+swap: total = 10240.00M  used = 9677.19M  free = 562.81M  (encrypted)
+memory: System-wide memory free percentage: 43%
+host runners: none
+container runners: none

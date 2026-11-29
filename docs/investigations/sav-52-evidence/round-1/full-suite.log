@@ -1,0 +1,244 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.12.15, pytest-9.2.0, pluggy-1.7.0
+rootdir: /Users/muhammederbay/Documents/Work/Personal_projects/SavedAgents-worktrees/sav-52-vector-ranking-investigation
+configfile: pyproject.toml
+testpaths: tests
+plugins: anyio-4.16.0, asyncio-1.5.0
+asyncio: mode=Mode.AUTO, debug=False, asyncio_default_fixture_loop_scope=function, asyncio_default_test_loop_scope=function
+collected 1947 items
+
+tests/adapters/test_instagram_adapter.py ............................... [  1%]
+...................................................                      [  4%]
+tests/adapters/test_webhook_fixtures.py ..........................       [  5%]
+tests/agent/replies/test_answer_delivery.py ...........                  [  6%]
+tests/agent/replies/test_messenger.py .................................. [  7%]
+..                                                                       [  7%]
+tests/agent/replies/test_reply_templates.py ............................ [  9%]
+......................................                                   [ 11%]
+tests/agent/search/test_extracted_place_filters.py ..................... [ 12%]
+............                                                             [ 13%]
+tests/agent/search/test_retrieval.py ................................... [ 14%]
+.................                                                        [ 15%]
+tests/agent/search/test_retrieval_prompts.py .........                   [ 16%]
+tests/agent/search/test_retrieval_speed.py ..                            [ 16%]
+tests/agent/search/test_search_query.py ...................              [ 17%]
+tests/agent/test_agent_boundary.py ........                              [ 17%]
+tests/agent/test_agent_prompts.py ..........                             [ 18%]
+tests/agent/test_answer_steps.py .........                               [ 18%]
+tests/agent/test_chat_overlap.py ...                                     [ 18%]
+tests/agent/test_chat_worker.py ........................................ [ 20%]
+..                                                                       [ 20%]
+tests/agent/test_collection_routing.py ......................            [ 22%]
+tests/agent/test_data_deletion.py .....................                  [ 23%]
+tests/agent/test_data_deletion_lock.py ..                                [ 23%]
+tests/agent/test_follow_ups.py ..........                                [ 23%]
+tests/agent/test_long_answers.py ............                            [ 24%]
+tests/agent/test_response_agent.py ....................                  [ 25%]
+tests/api/test_webhook_ingestion.py ......................               [ 26%]
+tests/api/test_webhooks_api.py .....................................     [ 28%]
+tests/config/test_agent_config.py ............                           [ 29%]
+tests/config/test_chat_config.py ........................                [ 30%]
+tests/config/test_config.py .............................                [ 31%]
+tests/config/test_messenger_settings.py ...........................      [ 33%]
+tests/config/test_model_config.py ...................................... [ 35%]
+.......                                                                  [ 35%]
+tests/config/test_pipeline_config.py ................................... [ 37%]
+..................                                                       [ 38%]
+tests/config/test_retrieval_config.py ................                   [ 39%]
+tests/db/test_db_deletion.py .........                                   [ 39%]
+tests/db/test_db_schema.py .................F.....................       [ 41%]
+tests/db/test_db_shared_tables.py ..................                     [ 42%]
+tests/db/test_migrations.py ....                                         [ 42%]
+tests/ingestion/test_ingestion_committed.py .......                      [ 42%]
+tests/ingestion/test_ingestion_service.py .............................. [ 44%]
+............                                                             [ 45%]
+tests/ingestion/test_job_queue.py ...........                            [ 45%]
+tests/ingestion/test_routing_prompts.py .......                          [ 46%]
+tests/ingestion/test_session_state.py ..........                         [ 46%]
+tests/ingestion/test_user_data_erasure.py .                              [ 46%]
+tests/live/test_collection_routing_live.py ssssssssssssssssssssssssssss  [ 48%]
+tests/live/test_collection_routing_live_gate.py ..................       [ 48%]
+tests/live/test_model_clients_live.py ssssss                             [ 49%]
+tests/live/test_response_agent_live.py ssssssssssss                      [ 49%]
+tests/live/test_response_agent_live_gate.py ................             [ 50%]
+tests/memory/test_session.py ............                                [ 51%]
+tests/models/clients/test_decision.py ..................                 [ 52%]
+tests/models/clients/test_deepseek.py .................................. [ 54%]
+...............................................                          [ 56%]
+tests/models/clients/test_embeddings.py ........................         [ 57%]
+tests/models/clients/test_multimodal.py ...                              [ 57%]
+tests/models/clients/test_transcriber.py ....................            [ 58%]
+tests/models/openrouter/test_openrouter_transport.py ................... [ 59%]
+...........                                                              [ 60%]
+tests/models/test_factory.py .....                                       [ 60%]
+tests/models/test_fakes.py ........                                      [ 61%]
+tests/models/test_model_boundary.py .................................... [ 62%]
+........................................................................ [ 66%]
+........................................................................ [ 70%]
+.............                                                            [ 70%]
+tests/pipeline/media/test_media.py ....ss......                          [ 71%]
+tests/pipeline/recovery/test_acknowledgment.py ....                      [ 71%]
+tests/pipeline/recovery/test_sweeper.py .............                    [ 72%]
+tests/pipeline/steps/test_classify.py .......                            [ 72%]
+tests/pipeline/steps/test_confirm.py .........                           [ 73%]
+tests/pipeline/steps/test_extract.py .........                           [ 73%]
+tests/pipeline/steps/test_fetch.py .................                     [ 74%]
+tests/pipeline/steps/test_transcribe.py ..........................       [ 75%]
+tests/pipeline/test_erasure.py .                                         [ 76%]
+tests/pipeline/test_indexer.py .........................                 [ 77%]
+tests/pipeline/test_prompts.py .............                             [ 77%]
+tests/pipeline/test_worker.py ...........                                [ 78%]
+tests/pipeline/test_worker_deadline.py ...F                              [ 78%]
+tests/pipeline/test_worker_recovery.py .......                           [ 79%]
+tests/pipeline/vocabulary/test_corrections.py .............              [ 79%]
+tests/pipeline/vocabulary/test_normalize.py ..............               [ 80%]
+tests/pipeline/vocabulary/test_open_values.py .........                  [ 80%]
+tests/pipeline/vocabulary/test_privacy_checks.py ....................    [ 81%]
+tests/pipeline/vocabulary/test_renormalize.py ....                       [ 82%]
+tests/scripts/test_run_normalization_evals.py ...............            [ 82%]
+tests/spikes/test_budget.py ...........................                  [ 84%]
+tests/spikes/test_cli.py ................................                [ 85%]
+tests/spikes/test_embeddings.py ............                             [ 86%]
+tests/spikes/test_fleurs.py .............                                [ 87%]
+tests/spikes/test_openrouter.py ......................                   [ 88%]
+tests/spikes/test_scoring.py ..........                                  [ 88%]
+tests/spikes/test_stt.py ...............                                 [ 89%]
+tests/test_health.py ..                                                  [ 89%]
+tests/test_logging_config.py .........                                   [ 90%]
+tests/test_startup.py .....                                              [ 90%]
+tests/types/test_content_type_registry.py .............................. [ 92%]
+...........................................                              [ 94%]
+tests/types/test_content_type_schemas.py ............................... [ 95%]
+........................................................................ [ 99%]
+.........                                                                [100%]
+
+=================================== FAILURES ===================================
+________________ test_items_are_ranked_by_embedding_similarity _________________
+
+db_session = <sqlalchemy.ext.asyncio.session.AsyncSession object at 0x10f0a7230>
+
+    async def test_items_are_ranked_by_embedding_similarity(db_session: AsyncSession) -> None:
+        user = await add_user(db_session)
+        similar = reel_saved_by(user, embedding=unit_vector(0))
+        different = reel_saved_by(user, platform_post_id=OTHER_REEL_ID, embedding=unit_vector(1))
+        db_session.add_all([different, similar])
+        await db_session.flush()
+        question = [0.9, 0.1, *([0.0] * (TEST_EMBEDDING_DIMENSION - 2))]
+    
+        ranked = await db_session.execute(
+            select(SavedItem.id, SavedItem.embedding)
+            .where(SavedItem.user_id == user.id)
+            .order_by(SavedItem.embedding.op("<=>")(question))
+        )
+    
+>       assert ranked.all() == [(similar.id, unit_vector(0)), (different.id, unit_vector(1))]
+E       AssertionError: assert [(UUID('83e5a...0, 0.0, 0.0])] == [(UUID('83e5a...0, 0.0, ...])]
+E         
+E         Right contains one more item: (UUID('4a72b8c0-0e27-4ec3-be43-a726328149d6'), [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, ...])
+E         Use -v to get more diff
+
+tests/db/test_db_schema.py:344: AssertionError
+______ test_a_job_arq_gave_up_on_is_requeued_by_a_later_sweep_and_resumes ______
+
+pipeline = Pipeline(sessions=async_sessionmaker(class_='AsyncSession', bind=<sqlalchemy.ext.asyncio.engine.AsyncEngine object at ...9d0f50>, messenger=RecordingMessenger(sent=[]), payloads=<tests.pipeline.harness.MemoryPayloads object at 0x1109d1f70>)
+committed_engine = <sqlalchemy.ext.asyncio.engine.AsyncEngine object at 0x10fe15090>
+settings = Settings(log_level='INFO', database_url=PostgresDsn('postgresql+asyncpg://test_user:test_password@localhost:5432/test_...meta_webhook_verify_token=SecretStr('**********'), collection_hint_window_seconds=30, ingestion_state_ttl_seconds=3600)
+ingestion_redis = <arq.connections.ArqRedis(<redis.asyncio.connection.ConnectionPool(<redis.asyncio.connection.Connection(host=localhost,port=56452,db=0)>)>)>
+job_queue = <app.ingestion.jobs.ArqJobQueue object at 0x110b49dc0>
+
+    async def test_a_job_arq_gave_up_on_is_requeued_by_a_later_sweep_and_resumes(
+        pipeline: Pipeline,
+        committed_engine: AsyncEngine,
+        settings: Settings,
+        ingestion_redis: ArqRedis,
+        job_queue: ArqJobQueue,
+    ) -> None:
+        # Try 1 fails at extract. Try 2 can't even start (the owner's row is locked),
+        # so arq runs out of tries with the item still enriching and a try left.
+        outage = ModelUnavailableError("synthetic outage", operation="generate", model="fake/text")
+        pipeline.script(
+            transcripts=[transcript("synthetic speech")],
+            extractions=[outage, structured_reply(open_extraction())],
+        )
+        user_id = await add_user(pipeline.sessions)
+        item_id = await add_item(pipeline.sessions, pipeline, capture_event(user_id))
+        payloads = LockingPayloads(pipeline.payloads, committed_engine, on_read=2, lock_seconds=1.5)
+        budget: dict[str, Any] = {
+            "max_tries": 2,
+            "run_deadline_seconds": 0.4,
+            "recording_seconds": 0.3,
+            "cleanup_reserve_seconds": 0.2,
+            "job_timeout_seconds": 1.0,
+        }
+        await queue_index_job(job_queue, user_id, item_id)
+    
+        await run_burst_worker(
+            settings,
+            ingestion_redis,
+            pipeline.indexer(
+                payloads=payloads, run_deadline_seconds=0.4, failure_recording_seconds=0.3, max_tries=2
+            ),
+            **budget,
+        )
+    
+        stranded = await load(pipeline.sessions, item_id)
+        assert (stranded.status, stranded.indexing_attempts) == (ItemStatus.ENRICHING, 1)
+        assert payloads.lock is not None
+        await payloads.lock
+        await age(pipeline, item_id, timedelta(hours=1))
+        report = await pipeline.sweeper(job_queue, max_tries=2).sweep()
+        assert report.requeued == 1
+    
+        await run_burst_worker(
+            settings,
+            ingestion_redis,
+            pipeline.indexer(run_deadline_seconds=0.4, failure_recording_seconds=0.3, max_tries=2),
+            **budget,
+        )
+    
+        done = await load(pipeline.sessions, item_id)
+>       assert (done.status, done.indexing_attempts) == (ItemStatus.DONE, 2)
+E       AssertionError: assert ('failed', 2) == (<ItemStatus.DONE: 'done'>, 2)
+E         
+E         At index 0 diff: 'failed' != <ItemStatus.DONE: 'done'>
+E         Use -v to get more diff
+
+tests/pipeline/test_worker_deadline.py:379: AssertionError
+------------------------------ Captured log call -------------------------------
+ERROR    app.pipeline.indexer:indexer.py:661 indexing_failure_not_recorded
+WARNING  arq.worker:worker.py:552   2.01s ! index:33324b2d-7684-4c4a-8c7b-fdf8cd5a10b2:index_saved_item max retries 2 exceeded
+WARNING  app.pipeline.indexer:indexer.py:638 saved_item_indexing_failed
+=============================== warnings summary ===============================
+tests/agent/test_collection_routing.py::test_a_question_right_after_a_share_is_answered
+  /Users/muhammederbay/Documents/Work/Personal_projects/SavedAgents-worktrees/sav-52-vector-ranking-investigation/.venv/lib/python3.12/site-packages/_pytest/unraisableexception.py:63: PytestUnraisableExceptionWarning: Exception ignored in: <function BaseEventLoop.__del__ at 0x10ab405e0>
+  
+  Traceback (most recent call last):
+    File "/Users/muhammederbay/.local/share/uv/python/cpython-3.12.15-macos-aarch64-none/lib/python3.12/asyncio/base_events.py", line 732, in __del__
+      self.close()
+    File "/Users/muhammederbay/.local/share/uv/python/cpython-3.12.15-macos-aarch64-none/lib/python3.12/asyncio/unix_events.py", line 71, in close
+      self.remove_signal_handler(sig)
+    File "/Users/muhammederbay/.local/share/uv/python/cpython-3.12.15-macos-aarch64-none/lib/python3.12/asyncio/unix_events.py", line 160, in remove_signal_handler
+      signal.signal(sig, handler)
+    File "/Users/muhammederbay/.local/share/uv/python/cpython-3.12.15-macos-aarch64-none/lib/python3.12/signal.py", line 58, in signal
+      handler = _signal.signal(_enum_to_int(signalnum), _enum_to_int(handler))
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  ValueError: signal only works in main thread of the main interpreter
+  
+  Enable tracemalloc to get traceback where the object was allocated.
+  See https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.
+    warnings.warn(pytest.PytestUnraisableExceptionWarning(msg))
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+SKIPPED [28] tests/live/test_collection_routing_live.py:115: live model tests need LIVE_MODEL_TESTS=1 and OPENROUTER_API_KEY
+SKIPPED [1] tests/live/test_model_clients_live.py:88: live model tests need LIVE_MODEL_TESTS=1 and OPENROUTER_API_KEY
+SKIPPED [1] tests/live/test_model_clients_live.py:98: live model tests need LIVE_MODEL_TESTS=1 and OPENROUTER_API_KEY
+SKIPPED [1] tests/live/test_model_clients_live.py:117: live model tests need LIVE_MODEL_TESTS=1 and OPENROUTER_API_KEY
+SKIPPED [1] tests/live/test_model_clients_live.py:129: live model tests need LIVE_MODEL_TESTS=1 and OPENROUTER_API_KEY
+SKIPPED [1] tests/live/test_model_clients_live.py:138: live model tests need LIVE_MODEL_TESTS=1 and OPENROUTER_API_KEY
+SKIPPED [1] tests/live/test_model_clients_live.py:145: live model tests need LIVE_MODEL_TESTS=1 and OPENROUTER_API_KEY
+SKIPPED [12] tests/live/test_response_agent_live.py:248: live model tests need LIVE_MODEL_TESTS=1 and OPENROUTER_API_KEY
+SKIPPED [2] tests/pipeline/media/test_media.py:96: ffmpeg and ffprobe are not installed, so the tests that run them are skipped
+FAILED tests/db/test_db_schema.py::test_items_are_ranked_by_embedding_similarity
+FAILED tests/pipeline/test_worker_deadline.py::test_a_job_arq_gave_up_on_is_requeued_by_a_later_sweep_and_resumes
+====== 2 failed, 1897 passed, 48 skipped, 1 warning in 106.55s (0:01:46) =======
