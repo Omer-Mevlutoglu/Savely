@@ -502,6 +502,12 @@ def _normalized_filter(typed: TypedFilter, normalized: dict[str, NormalizedWordi
     return typed if found is None else replace(typed, value=found.value)
 
 
+def _spellings(typed: TypedFilter, normalized: dict[str, NormalizedWording]) -> tuple[str, ...]:
+    """Every spelling of a filter's normalized value in the user's saves; empty if none."""
+    found = normalized.get(f"{FILTER_SLOT_PREFIX}{typed.search_filter.name}")
+    return () if found is None else found.spellings
+
+
 def _conditions(
     plan: SearchPlan, normalized: dict[str, NormalizedWording], country: str | None
 ) -> _Conditions:
@@ -516,7 +522,11 @@ def _conditions(
         slot = f"{FILTER_SLOT_PREFIX}{typed.search_filter.name}"
         value = _normalized_filter(typed, normalized).value
         filters[slot] = filter_predicates(
-            typed.search_filter, value, context, item_wide=typed.item_wide
+            typed.search_filter,
+            value,
+            context,
+            item_wide=typed.item_wide,
+            spellings=_spellings(typed, normalized),
         )
         if typed.search_filter.source is FilterSource.COUNTRY_AVAILABILITY:
             availability.add(slot)
@@ -572,8 +582,9 @@ async def _relaxed_conditions(
         if isinstance(value, Near):
             kept.append(near_predicates(value))
         elif typed.search_filter.kind is FilterKind.AREA:
-            area = area_predicates(str(value), typed.search_filter.mention_field)
-            cities = await _cities_around(session, plan.query.user_id, str(value))
+            spellings = _spellings(typed, normalized) or (str(value),)
+            area = area_predicates(spellings, typed.search_filter.mention_field)
+            cities = await _cities_around(session, plan.query.user_id, spellings)
             if cities:
                 # Only linked places are widened to their city; a hint keeps the area as
                 # written, since a hint doesn't say which of its parts is the city.
@@ -589,9 +600,14 @@ async def _relaxed_conditions(
 
 
 async def _cities_around(
-    session: AsyncSession, user_id: uuid.UUID, area: str
+    session: AsyncSession, user_id: uuid.UUID, spellings: Sequence[str]
 ) -> list[tuple[str | None, str]]:
     """Find the cities of the user's places whose district or neighbourhood is the area.
+
+    Args:
+        session: The session to read in.
+        user_id: The asking user.
+        spellings: The area in every spelling the user's saves have it in.
 
     Returns:
         `(country, city)` pairs; empty when the area is not a district or
@@ -605,7 +621,7 @@ async def _cities_around(
         .where(
             owned_by(user_id),
             Entity.city.is_not(None),
-            or_(*(level == area for level in WIDENED_LEVELS)),
+            or_(*(level.in_(spellings) for level in WIDENED_LEVELS)),
         )
         .distinct()
     )

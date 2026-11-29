@@ -235,14 +235,15 @@ async def seed_saves(session: AsyncSession) -> Saves:
     return saves
 
 
-def place_fields(*venues: tuple[str, str | None, str | None]) -> dict[str, object]:
+def place_fields(*venues: tuple[str | None, str | None, str | None]) -> dict[str, object]:
     """`saved_item.fields` of a place post, in the shape SAV-14 stores.
 
     Each venue is one mention in `entities`, in order; its open values are also
     listed once at the top of `fields` under their vocabulary field.
 
     Args:
-        *venues: `(name, area_hint, cuisine)` per mention.
+        *venues: `(name, area_hint, cuisine)` per mention; the name is `None`
+            when the post does not name the venue.
     """
     mentions = [
         {"name": name, "area_hint": area_hint, "cuisine": cuisine}
