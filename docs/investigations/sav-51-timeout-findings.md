@@ -192,7 +192,7 @@ Alternatives not proposed:
 
 ## 2. `tests/pipeline/test_worker_deadline.py`
 
-**Quiet-machine results: no failure.**
+**Results in this session: no failure.** No other test runner was active at the start of each run. That doesn't prove exclusive use for a whole run.
 
 | SHA | File runs | Result |
 |---|---|---|
@@ -208,7 +208,16 @@ The file also passed inside the base full suite (§4). No other test process was
 - `…last_try…` on SAV-41, while the reported load average was 33–57;
 - 1 of 4 runs failing on a clean `origin/main` checkout during SAV-41.
 
-**Cause, as far as the evidence goes.** These tests give a whole indexing run a fixed wall-clock budget: a 0.4 s run deadline, 0.3 s to record a failure, and a 1.0 s arq job timeout. That budget has to cover real Postgres and Redis round trips, lock waits and arq polling in the Docker VM. When the host or the VM is CPU-saturated or swapping, those calls take longer and the budgets run out. That matches the failures recorded under load and the clean results here.
+**Cross-ticket observation (SAV-52, added in round 2).** This was reported by SAV-52's Developer and relayed by Jarvis in SAV-51 comment `01a2282c-4999-70a5-9a67-57c12561f0ce`. It is **pending independent verification**: SAV-52's exact-SHA review was still open. SAV-51 did not re-run it.
+
+- **Where it ran:** SAV-52's findings head `ab6d47936b26e31ff06886d70f3282914077b947`, base `2b3e84c7575072b6c0f1d573167d231b85d40efd`, compared with `ee469d92cbafeb50626056b2bb1d1594cd2a05d7`. SAV-52 changes only investigation artifacts.
+- **Result:** one full suite gave **1,898 passed, 48 skipped, 1 failed**. The failure was `tests/pipeline/test_worker_deadline.py::test_a_start_stalled_by_the_owners_lock_is_retried_before_arq_cancels_it`; the HNSW ranking test passed in that run.
+- **Conditions:** SAV-52 reports 25 test starts between 16:09 and 16:35 UTC on 29 Nov. They were made after its Developer missed the scheduling note for the SAV-51 reservation (SAV-52 comments `01a2282a-276a-7914-9045-4ebdfad5cef5` and `01a2282a-c466-7399-b120-7cbf18b0bec7`). Each waited until no other pytest was running, but they are **not** an exclusively reserved quiet session and may have overlapped other work.
+- **Not retained:** one SAV-52 control run had another failure whose output was not kept. Its identity is unknown, and it is not counted here as a deadline failure or as any diagnosed case.
+
+So the same test that failed on SAV-50 at `:184` also failed once on another investigation branch with unchanged pipeline code. That is consistent with a timing-sensitive test. It does not establish load as the cause.
+
+**Hypothesis, not an established cause.** These tests give a whole indexing run a fixed wall-clock budget: a 0.4 s run deadline, 0.3 s to record a failure, and a 1.0 s arq job timeout. That budget has to cover real Postgres and Redis round trips, lock waits and arq polling in the Docker VM. If the host or the VM is busy, those calls take longer and the budgets run out. This fits the failures recorded under heavy load and the clean runs here. It is still a hypothesis: no failing run has per-step timings, and the SAV-52 failure's load was not reported.
 
 **What is not shown:**
 
@@ -224,7 +233,7 @@ It is the same class of problem as §1, but a separate cause and a separate chan
 
 ## 3. `tests/agent/search/test_retrieval_speed.py` (200 ms median, unchanged)
 
-**Quiet-machine results: no failure, about 8× headroom.** The medians were read without touching the test: a pytest plugin loaded with `-p` records every `statistics.median` the test computes.
+**Results in this session: no failure, about 8× headroom.** No other test runner was active at the start of each run. The medians were read without touching the test: a pytest plugin loaded with `-p` records every `statistics.median` the test computes.
 
 | SHA | Runs | `entities` median | `area-hints` median |
 |---|---|---|---|
@@ -238,9 +247,28 @@ Each test seeds 600 places and measures 5 searches after one warm-up. The base f
 - 223 ms on SAV-50 at `074870f` (four suites that also failed the HNSW ranking test);
 - 1.263 s on SAV-41, under a reported load average of 33–160, with swap almost full and a third-party OpenSearch container using 211–353 % CPU in the shared Docker VM.
 
-**Cause, as far as the evidence goes.** The limit is a wall-clock median against Postgres in the shared Docker VM. On a quiet machine the query takes about 23 ms; under heavy contention it took 10× to 55× longer. That is consistent with load, but not proven: no profile or `EXPLAIN (ANALYZE)` was captured during a slow run.
+**Cross-ticket observation (SAV-52, added in round 2).** This was reported by SAV-52's Developer and relayed in SAV-51 comment `01a2282c-4999-70a5-9a67-57c12561f0ce`. It is **pending independent verification**, and SAV-51 did not re-run it. The head, base and comparison SHAs are the ones given in §2, and so is the scheduling caveat: 25 starts between 16:09 and 16:35 UTC, after the missed scheduling note, so not an exclusively reserved quiet session.
 
-Nothing links it to the media failure; it starts no subprocess. Its relation to the HNSW ranking failure (`tests/db/test_db_schema.py:344`, which also failed in this session's base full suite) is unknown. That one belongs to SAV-52.
+`test_a_typical_filtered_vector_search_takes_under_200_ms[entities]` failed in three suite runs other than the one in §2:
+
+| Run | Reported load average | Median |
+|---|---|---|
+| 1 | 4.2 | 229 ms |
+| 2 | about 2.4 | not retained |
+| 3 | about 2.4 | not retained |
+
+SAV-52 reports that the search's first level (L0) used a scan of the user's rows plus a Sort, not the HNSW index.
+
+**Two questions to keep apart:**
+
+- **Timing:** how long that scan and Sort take, which is what this test measures;
+- **Recall:** which rows HNSW returns, which is what `tests/db/test_db_schema.py:344` checks.
+
+SAV-52's plan observation does not establish the cause of the slow medians. These failures came at moderate reported load averages (2.4–4.2), not only under the heavy load SAV-41 reported. So load average alone doesn't explain them, and load sensitivity stays a hypothesis.
+
+**Hypothesis, not an established cause.** The limit is a wall-clock median against Postgres in the shared Docker VM. In this session the query took about 23 ms; failing runs elsewhere took 229 ms to 1.263 s. That is consistent with contention for the Docker VM, but not proven: no profile or `EXPLAIN (ANALYZE)` from a slow run is retained in SAV-51.
+
+Nothing links it to the media failure; it starts no subprocess. If SAV-52's L0 plan report holds, the timed path is a scan plus a Sort, not the HNSW index whose recall `tests/db/test_db_schema.py:344` tests. The timing question and the HNSW recall question stay separate, and the recall question belongs to SAV-52.
 
 **Proposed next step (Muhammed to choose).** The requirement is a performance criterion, so whether a single noisy wall-clock sample can enforce it is a policy decision, not a test bug. Options, none of which loosens the 200 ms:
 
@@ -255,7 +283,7 @@ Base `2b3e84c`, 15:41:50–15:43:32 UTC: **1 failed, 1898 passed, 48 skipped** (
 
 **Not a quiet run:** SAV-53's containerized pytest started 7 s after this run began, and the two overlapped. No full suite was run at `ee469d9`; its comparison above is limited to the three files.
 
-**Round 1, worktree head `866ee04` with the round-1 files present** (test and app files identical to base), 17:06:14 UTC, no other runner at its start or end: **2 failed, 1897 passed, 48 skipped** (100.8 s), in `outputs/round-1/full-attempt-2.log`. The two failures:
+**Round 1, worktree head `866ee04` with the round-1 files present** (test and app files identical to base), 17:06:14 UTC, no other runner at its start or end (not proof of exclusive use throughout): **2 failed, 1897 passed, 48 skipped** (100.8 s), in `outputs/round-1/full-attempt-2.log`. The two failures:
 
 - `tests/db/test_db_schema.py::test_items_are_ranked_by_embedding_similarity` again (SAV-52);
 - `tests/pipeline/media/test_media.py::test_a_run_cancelled_by_its_deadline_leaves_no_live_tool[terminates]`, with `TimeoutError: the tool never recorded its pid`, without any injected delay. Its child had not written its pid by the time it was killed. This is a natural case of the start-up dependence described in §1, in a sibling of the investigated test. The revised proposal covers it.
@@ -306,5 +334,5 @@ The SAV-50 comparison in round 0 ran in a detached worktree, `SavedAgents-worktr
 
 - **16:40:15 UTC:** checking the recipe's guard, I ran `reproduce.sh media 1` by mistake, before the explicit SAV-51 reservation. The guard found no runner, and one single-test pytest ran (4 s, passed): `outputs/round-1/media-1-guard-check-before-reservation.log`.
 - **16:40:47:** the guard refused to start while SAV-53's containerized full run was active. The batch started at 16:44:01, once nothing was running.
-- **16:46:38 and 16:50:34:** the guard refused again; SAV-53 started containerized runs at 16:50:37 and 16:56:33. The round-1 full suite started in the gap at 16:55:24 and errored (recipe password). The retry at 17:06:14 ran with no other runner at its start or end, and SAV-51 released the slot after it.
+- **16:46:38 and 16:50:34:** the guard refused again; SAV-53 started containerized runs at 16:50:37 and 16:56:33. The round-1 full suite started in the gap at 16:55:24 and errored (recipe password). The retry at 17:06:14 found no other runner at its start or end; that does not prove exclusive use throughout the run. SAV-51 released the slot after it.
 - **16:40:47** above: SAV-53's run was active at that moment; its exact start time was not recorded.

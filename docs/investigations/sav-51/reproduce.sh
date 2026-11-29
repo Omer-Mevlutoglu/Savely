@@ -24,7 +24,9 @@
 #   stop                      stop this Compose project (other projects are not touched)
 #
 # Each pytest run writes its complete output to $SAV51_OUT (default
-# docs/investigations/sav-51/outputs/latest/) and prints its last line.
+# docs/investigations/sav-51/outputs/latest/) and prints its last line; the
+# harness writes its per-run JSONL and its summary there. The folder is
+# created before anything runs.
 # Before every run the guard refuses to start while another pytest or mutmut
 # runs, on the host or in a container.
 set -euo pipefail
@@ -90,9 +92,12 @@ case $step in
     docker compose -p "$COMPOSE_PROJECT_NAME" up --detach --wait db redis ;;
   harness)
     guard harness
+    # Created before the experiment starts, so the collected runs can always be written.
+    mkdir -p "$OUT"
     conditions "harness $*"
     PYTHONPATH=. .venv/bin/python "$HERE/media_timeout_timeline.py" \
-      --mode "$1" --delay "$2" --runs "$3" --details "$OUT/harness-$1-$2-x$3.jsonl" ;;
+      --mode "$1" --delay "$2" --runs "$3" --details "$OUT/harness-$1-$2-x$3.jsonl" \
+      | tee "$OUT/harness-$1-$2-x$3.json" ;;
   media)
     for i in $(seq "$1"); do run_pytest "media-$i" -q "$MEDIA_TEST"; done ;;
   deadline)
