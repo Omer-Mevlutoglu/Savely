@@ -14,3 +14,9 @@ runs:
     - name: Install the project and its development tools
       shell: bash
       run: python -m pip install --editable ".[dev]"
+
+    # Every job states what it tests: the commit, its parents, and the CI configuration
+    # (workflows, skip guard, coverage minimum) in that tree. scripts/ci/describe_revision.py
+    - name: Describe the revision under test
+      shell: bash
+      run: python -m scripts.ci.describe_revision --event "$GITHUB_EVENT_NAME" | tee -a "$GITHUB_STEP_SUMMARY"

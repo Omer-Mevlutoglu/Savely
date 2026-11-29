@@ -72,18 +72,14 @@ jobs:
 
       # mutmut first runs the whole suite once to learn which tests reach which
       # function, then tests only the changed files' mutants. At the time limit it
-      # stops and the report shows what it reached. Exit 124 is that time limit.
+      # stops and the report shows what it reached. Changed files with no mutants
+      # (declarations only) are a success; other mutmut failures fail the step
+      # (scripts/ci/mutate_changed_files.py).
       - name: Mutate the changed files (report-only, at most 25 minutes)
         if: steps.targets.outputs.found == 'true'
         run: |
-          mapfile -t patterns < mutant-patterns.txt
-          status=0
-          timeout --signal=INT --kill-after=2m 25m mutmut run "${patterns[@]}" || status=$?
-          if [ "$status" -eq 124 ]; then
-            echo "::warning title=Mutation testing::Stopped at the 25-minute limit; the report is partial."
-          elif [ "$status" -ne 0 ]; then
-            exit "$status"
-          fi
+          python -m scripts.ci.mutate_changed_files --patterns mutant-patterns.txt \
+            --changed changed-files.txt --time-limit-minutes 25
 
       - if: ${{ !cancelled() && steps.targets.outputs.found == 'true' }}
         uses: ./.github/actions/mutation-report

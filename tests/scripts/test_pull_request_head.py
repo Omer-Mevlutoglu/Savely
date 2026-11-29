@@ -81,9 +81,8 @@ def test_the_approved_head_is_merged_into_main_and_reported(
     assert (checkout / "feature.py").exists()
     assert (checkout / "ci.py").exists()
     summary = capsys.readouterr().out
-    assert f"| Approved head (= `refs/pull/{PULL_REQUEST}/head`) | `{head}` |" in summary
-    assert f"| main: workflows, test configuration | `{main_commit}` |" in summary
-    assert f"| Tested: the head merged into main (not pushed) | `{merge}` |" in summary
+    assert f"approved head `{head}` verified at `refs/pull/{PULL_REQUEST}/head`" in summary
+    assert f"merged into main `{main_commit}` as `{merge}`" in summary
 
 
 def test_every_job_of_a_run_tests_the_same_merge_commit(origin: Path, tmp_path: Path) -> None:

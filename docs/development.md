@@ -167,30 +167,66 @@ With `FAIL_ON_SKIPPED_TESTS=1`, a skipped test is reported as a failure (an `ERR
 
 **Coverage.** The log lists the coverage of every file in `app/` (statements, branches and the missing lines), and the job summary shows the same table. Coverage counts lines and branches. The run fails if the total is below `fail_under` in `pyproject.toml` (`[tool.coverage.report]`). The minimum was set just below the coverage measured on `main` when CI was added; raise it when coverage grows, never lower it to let a change pass.
 
+### What a run tested
+
+Every job of both workflows starts its log and its summary with a **Revision under test** table (`scripts/ci/describe_revision.py`):
+
+- the event that started the run (`pull_request`, `push`, `workflow_dispatch`, `schedule`);
+- the tested commit. For a pull request this is GitHub's merge of the pull request into `main`, not the pull request's head;
+- its parents: first `main`, second the pull request's head;
+- where CI's own files came from (the workflows and `.github/actions/`, `scripts/ci/`, the skip guard, `tests/conftest.py` and `pyproject.toml`): `main`, plus any change the merged head makes to them, listed by name;
+- the coverage minimum and whether `tests/conftest.py` loads the skip guard, both read from the tested tree.
+
+A run is a result for a pull request only when its second parent is that pull request's head.
+
 ### Run CI on an existing pull request
 
-A pull request's own CI runs start when it is opened, reopened or pushed to. A pull request opened before CI existed has none, and its branch has neither the workflows nor CI's test setup (the skip guard, the coverage settings). To test it at its approved head without pushing to it, start CI by hand on `main` with the pull request's number and its full head SHA:
+A pull request's own CI runs start when it is opened, reopened or pushed to. A pull request opened before CI existed has had none, and its branch has neither the workflows nor CI's test setup. Merging the CI change into `main` does not start runs for it. Both routes below test the pull request's approved head merged into `main`, so its code runs with `main`'s workflows, skip guard and coverage minimum. Neither changes the head. Each is an action on GitHub, so it needs the owner's go-ahead.
+
+**Route 1: close and reopen (preferred).** Reopening sends the `reopened` event, which `ci.yml`, `pr-title.yml` and `mutation.yml` all listen to. The runs show as checks on the pull request, so they count for branch protection. GitHub runs the workflow files of its test merge commit, which are `main`'s once that commit is built on a `main` that has CI. So check that first:
 
 ```bash
-gh workflow run ci.yml --repo muhammederbay10/Savely --ref main \
-  -f pr_number=31 -f head_sha=b52c7d743f3937dfc33c85ec35abf3805fb9adc2
-gh run list --repo muhammederbay10/Savely --workflow ci.yml --event workflow_dispatch --limit 3
+R=muhammederbay10/Savely; N=31; HEAD=b52c7d743f3937dfc33c85ec35abf3805fb9adc2
+# Before: the head is the approved one, and main has the CI workflow
+git ls-remote https://github.com/$R.git refs/heads/main "refs/pull/$N/head"     # refs/pull/N/head = $HEAD
+MAIN=$(git ls-remote https://github.com/$R.git refs/heads/main | cut -f1)
+gh api "repos/$R/contents/.github/workflows/ci.yml?ref=$MAIN" --jq .path
+# GitHub's test merge is built on that main (repeat until mergeable is true and the parents match)
+gh api repos/$R/pulls/$N --jq '{head: .head.sha, mergeable, merge: .merge_commit_sha}'
+gh api repos/$R/commits/<merge_commit_sha> --jq '[.parents[].sha]'              # [$MAIN, $HEAD]
+# Trigger
+gh pr close $N --repo $R && gh pr reopen $N --repo $R
+# After: the head is unchanged, and the runs for it, with their event and links
+gh pr view $N --repo $R --json headRefOid --jq .headRefOid                       # $HEAD
+gh run list --repo $R --event pull_request --commit $HEAD \
+  --json databaseId,workflowName,event,headSha,status,conclusion,url
+# What each job tested: the parents must be $MAIN (or a later main) and $HEAD
+gh run view <run id> --repo $R --log | grep -A 10 "### Revision under test"
 ```
 
-You can also use Actions → CI → Run workflow. The run is named `CI for pull request #31 at <SHA>`. Each of the four jobs then does this (`scripts/ci/pull_request_head.py`):
+If `mergeable` is `false`, the head conflicts with `main`. It then can't be tested without a new head.
 
-1. It stops unless the run started on `main` and `refs/pull/31/head` is exactly the given SHA. A head that moved after approval is never tested in its place.
-2. It merges that head into `main` with no-fast-forward, in the job only, never pushed. This is what a pull request's own run tests, so the pull request's code runs with `main`'s workflows, skip guard and coverage minimum. The merge commit has fixed authors and dates, so all four jobs test the same commit.
-3. It stops if the head is already part of `main`, so a run of `main` is never reported as a run of the pull request. It also stops if the head conflicts with `main`. Then the pull request needs `main` merged into it first, which changes its head.
-4. It writes the revision under test to each job's summary: the approved head, the `main` commit and the tested merge commit.
+**Route 2: a manual run.** This one needs no pull-request event. Start CI on `main` with the pull request's number and its full head SHA:
 
-Such a run appears under Actions, not as checks on the pull request, so it doesn't satisfy required checks. The pull request gets its own checks the next time it is pushed to or reopened. The pull request title check runs when the title is edited.
+```bash
+gh workflow run ci.yml --repo $R --ref main -f pr_number=$N -f head_sha=$HEAD
+gh run list --repo $R --workflow ci.yml --event workflow_dispatch --limit 3 \
+  --json databaseId,displayTitle,headSha,conclusion,url     # "CI for pull request #N at <SHA>"
+```
+
+Each of the four jobs then does this (`scripts/ci/pull_request_head.py`):
+
+1. It stops unless the run started on `main` and `refs/pull/N/head` is exactly the given SHA, so a head that moved after approval is never tested in its place.
+2. It merges that head into `main` with no-fast-forward, in the job only, never pushed. The merge has fixed authors and dates, so all four jobs test the same commit.
+3. It stops if the head is already part of `main`, so a run of `main` is never reported as a run of the pull request. It also stops if the head conflicts with `main`.
+
+The revision table then shows the merge, as in route 1. The run's `headSha` is `main`'s commit, not the pull request's head: the pull request's head is the table's second parent. A manual run appears under Actions, not as checks on the pull request, so it doesn't count for branch protection.
 
 ### Reading a mutation report
 
 Mutation testing checks that the tests would notice a bug. mutmut makes one small change at a time to the code in `app/` (a mutant), for example `<` becomes `<=`, `and` becomes `or`, or a string or number changes, then runs the tests that reach that function. If a test fails, the mutant is **killed**: good. If every test still passes, the mutant **survived**: no test checks that behaviour. Migrations are not mutated, because Alembic runs them in a separate process.
 
-On a pull request, the `mutation (changed files)` job mutates only the Python files under `app/` that the pull request adds or changes. It stops after 25 minutes and reports what it reached. It never fails because of survivors. It fails only when mutmut itself cannot run, for example because the unchanged code fails a test. The weekly run mutates all of `app/` for up to 5 hours.
+On a pull request, the `mutation (changed files)` job mutates only the Python files under `app/` that the pull request adds or changes. It stops after 25 minutes and reports what it reached. It never fails because of survivors. A changed file of declarations only (a content type's schema, for example) has nothing mutmut can change, and the report says "No mutants to report". The job fails only when mutmut itself cannot run, for example because the unchanged code fails a test (`scripts/ci/mutate_changed_files.py`). The weekly run mutates all of `app/` for up to 5 hours.
 
 Open the run's **Summary** to read the report:
 

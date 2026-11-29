@@ -13,8 +13,9 @@ no-fast-forward, as GitHub's own pull-request runs do, so the checks run the pul
 request's code with `main`'s workflows and test configuration. The merge commit's
 author, committer and dates are fixed, so every job of one run tests the same commit
 SHA. It never pushes. A head that is already in `main` or that conflicts with it is
-refused, so a run of `main` can never pass for a run of the pull request. The
-revision under test is printed as Markdown for the job summary (decision record 0019).
+refused, so a run of `main` can never pass for a run of the pull request. It prints
+the verified head and the merge for the job summary; scripts/ci/describe_revision.py
+then states the revision under test, as in every job (decision record 0019).
 """
 
 import argparse
@@ -149,18 +150,11 @@ def _dated_environment(date: str) -> dict[str, str]:
 
 
 def describe(revision: TestedRevision) -> str:
-    """Return the Markdown that states exactly what the run tests."""
-    return "\n".join(
-        [
-            f"### Revision under test: pull request #{revision.pull_request}",
-            "",
-            "| | Commit |",
-            "|---|---|",
-            f"| Approved head (= `refs/pull/{revision.pull_request}/head`) | `{revision.head}` |",
-            f"| main: workflows, test configuration | `{revision.main}` |",
-            f"| Tested: the head merged into main (not pushed) | `{revision.merge}` |",
-            "",
-        ]
+    """Return one Markdown line that records the verified head and the merge."""
+    return (
+        f"Pull request #{revision.pull_request}: approved head `{revision.head}` verified at "
+        f"`refs/pull/{revision.pull_request}/head` and merged into main `{revision.main}` "
+        f"as `{revision.merge}` (in this job only, not pushed).\n\n"
     )
 
 
