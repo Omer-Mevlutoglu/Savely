@@ -1,0 +1,163 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.12.15, pytest-9.2.0, pluggy-1.7.0 -- <worktrees>/sav-51-media-timeout-investigation/.venv/bin/python
+rootdir: <worktrees>/sav-51-media-timeout-investigation
+configfile: pyproject.toml
+plugins: anyio-4.16.0, asyncio-1.5.0
+asyncio: mode=Mode.AUTO, debug=False, asyncio_default_fixture_loop_scope=function, asyncio_default_test_loop_scope=function
+collecting ... collected 12 items / 7 deselected / 5 selected
+
+.sav51-scratch/tests/pipeline/media/test_media.py::test_a_run_cancelled_by_its_deadline_leaves_no_live_tool[terminates] PASSED [ 20%]
+.sav51-scratch/tests/pipeline/media/test_media.py::test_a_run_cancelled_by_its_deadline_leaves_no_live_tool[needs-kill] FAILED [ 40%]
+.sav51-scratch/tests/pipeline/media/test_media.py::test_a_cancelled_task_stops_the_tool_and_stays_cancelled PASSED [ 60%]
+.sav51-scratch/tests/pipeline/media/test_media.py::test_a_run_past_the_tool_timeout_stops_the_tool FAILED [ 80%]
+.sav51-scratch/tests/pipeline/media/test_media.py::test_a_cancellation_during_timeout_cleanup_still_kills_and_reaps_the_tool FAILED [100%]<worktrees>/sav-51-media-timeout-investigation/.venv/lib/python3.12/site-packages/_pytest/unraisableexception.py:63: PytestUnraisableExceptionWarning: Exception ignored in: <function BaseSubprocessTransport.__del__ at 0x108a59300>
+
+Traceback (most recent call last):
+  File "<uv-python>/cpython-3.12.15-macos-aarch64-none/lib/python3.12/asyncio/base_subprocess.py", line 126, in __del__
+    self.close()
+  File "<uv-python>/cpython-3.12.15-macos-aarch64-none/lib/python3.12/asyncio/base_subprocess.py", line 104, in close
+    proto.pipe.close()
+  File "<uv-python>/cpython-3.12.15-macos-aarch64-none/lib/python3.12/asyncio/unix_events.py", line 568, in close
+    self._close(None)
+  File "<uv-python>/cpython-3.12.15-macos-aarch64-none/lib/python3.12/asyncio/unix_events.py", line 592, in _close
+    self._loop.call_soon(self._call_connection_lost, exc)
+  File "<uv-python>/cpython-3.12.15-macos-aarch64-none/lib/python3.12/asyncio/base_events.py", line 799, in call_soon
+    self._check_closed()
+  File "<uv-python>/cpython-3.12.15-macos-aarch64-none/lib/python3.12/asyncio/base_events.py", line 545, in _check_closed
+    raise RuntimeError('Event loop is closed')
+RuntimeError: Event loop is closed
+
+Enable tracemalloc to get traceback where the object was allocated.
+See https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.
+  warnings.warn(pytest.PytestUnraisableExceptionWarning(msg))
+
+
+=================================== FAILURES ===================================
+_____ test_a_run_cancelled_by_its_deadline_leaves_no_live_tool[needs-kill] _____
+
+tmp_path = PosixPath('<tmp>/multica-claude-warm-1443153229/tmp/pytest-of-<user>/pytest-13/test_a_run_cancelled_by_its_de1')
+ignore_terminate = True
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x108c8a9f0>
+
+    @pytest.mark.parametrize("ignore_terminate", [False, True], ids=["terminates", "needs-kill"])
+    async def test_a_run_cancelled_by_its_deadline_leaves_no_live_tool(
+        tmp_path: Path, ignore_terminate: bool, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        program, pid_file, marker = slow_tool(tmp_path, ignore_terminate=ignore_terminate)
+        tools = tool_runner(program, timeout_seconds=60)
+        children = started_tools(monkeypatch)
+    
+        with pytest.raises(TimeoutError), refusing_sigterm(ignore_terminate):
+            async with asyncio.timeout(DEADLINE_SECONDS):
+                await tools.probe(tmp_path / "clip.mp4")
+    
+        stopped_by = signal.SIGKILL if ignore_terminate else signal.SIGTERM
+>       assert_stopped_and_reaped(children, pid_file, by=stopped_by)
+
+.sav51-scratch/tests/pipeline/media/test_media.py:255: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+children = [<Process 66554>]
+pid_file = PosixPath('<tmp>/multica-claude-warm-1443153229/tmp/pytest-of-<user>/pytest-13/test_a_run_cancelled_by_its_de1/tool.pid')
+by = <Signals.SIGKILL: 9>
+
+    def assert_stopped_and_reaped(
+        children: list[asyncio.subprocess.Process], pid_file: Path, by: signal.Signals
+    ) -> None:
+        """The one child was ended by `by`, is gone and reaped, and was the tool that ran."""
+        [child] = children
+>       assert child.returncode == -by
+E       assert None == -<Signals.SIGKILL: 9>
+E        +  where None = <Process 66554>.returncode
+
+.sav51-scratch/tests/pipeline/media/test_media.py:232: AssertionError
+_______________ test_a_run_past_the_tool_timeout_stops_the_tool ________________
+
+tmp_path = PosixPath('<tmp>/multica-claude-warm-1443153229/tmp/pytest-of-<user>/pytest-13/test_a_run_past_the_tool_timeo0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x108c8b8c0>
+
+    async def test_a_run_past_the_tool_timeout_stops_the_tool(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        program, pid_file, _ = slow_tool(tmp_path, ignore_terminate=True)
+        tools = tool_runner(program, timeout_seconds=DEADLINE_SECONDS)
+        children = started_tools(monkeypatch)
+    
+        with pytest.raises(MediaToolError, match="took longer"), refusing_sigterm():
+            await tools.probe(tmp_path / "clip.mp4")
+    
+>       assert_stopped_and_reaped(children, pid_file, by=signal.SIGKILL)
+
+.sav51-scratch/tests/pipeline/media/test_media.py:283: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+children = [<Process 66557>]
+pid_file = PosixPath('<tmp>/multica-claude-warm-1443153229/tmp/pytest-of-<user>/pytest-13/test_a_run_past_the_tool_timeo0/tool.pid')
+by = <Signals.SIGKILL: 9>
+
+    def assert_stopped_and_reaped(
+        children: list[asyncio.subprocess.Process], pid_file: Path, by: signal.Signals
+    ) -> None:
+        """The one child was ended by `by`, is gone and reaped, and was the tool that ran."""
+        [child] = children
+>       assert child.returncode == -by
+E       assert None == -<Signals.SIGKILL: 9>
+E        +  where None = <Process 66557>.returncode
+
+.sav51-scratch/tests/pipeline/media/test_media.py:232: AssertionError
+__ test_a_cancellation_during_timeout_cleanup_still_kills_and_reaps_the_tool ___
+
+tmp_path = PosixPath('<tmp>/multica-claude-warm-1443153229/tmp/pytest-of-<user>/pytest-13/test_a_cancellation_during_tim0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x108ce3710>
+
+    async def test_a_cancellation_during_timeout_cleanup_still_kills_and_reaps_the_tool(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The tool times out at 0.3 s; while it is being stopped (SIGTERM, refused, then
+        # a wait of up to 0.8 s before SIGKILL), the run's deadline cancels at 0.5 s.
+        program, pid_file, marker = slow_tool(tmp_path, ignore_terminate=True)
+        tools = FfmpegMediaTools(
+            ffmpeg_path=str(program),
+            ffprobe_path=str(program),
+            timeout_seconds=0.3,
+            stop_timeout_seconds=0.8,
+        )
+        children = started_tools(monkeypatch)
+        started = time.monotonic()
+    
+        with pytest.raises(TimeoutError) as raised, refusing_sigterm():
+            async with asyncio.timeout(DEADLINE_SECONDS):
+                await tools.probe(tmp_path / "clip.mp4")
+    
+        elapsed = time.monotonic() - started
+        # The deadline's cancellation came while the timed-out tool was being stopped:
+        # it was raised again from inside the tool timeout's handler.
+        assert isinstance(raised.value.__cause__, asyncio.CancelledError)
+        assert isinstance(raised.value.__cause__.__context__, TimeoutError)
+>       assert_stopped_and_reaped(children, pid_file, by=signal.SIGKILL)
+
+.sav51-scratch/tests/pipeline/media/test_media.py:319: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+children = [<Process 66558>]
+pid_file = PosixPath('<tmp>/multica-claude-warm-1443153229/tmp/pytest-of-<user>/pytest-13/test_a_cancellation_during_tim0/tool.pid')
+by = <Signals.SIGKILL: 9>
+
+    def assert_stopped_and_reaped(
+        children: list[asyncio.subprocess.Process], pid_file: Path, by: signal.Signals
+    ) -> None:
+        """The one child was ended by `by`, is gone and reaped, and was the tool that ran."""
+        [child] = children
+>       assert child.returncode == -by
+E       assert None == -<Signals.SIGKILL: 9>
+E        +  where None = <Process 66558>.returncode
+
+.sav51-scratch/tests/pipeline/media/test_media.py:232: AssertionError
+------------------------------ Captured log call -------------------------------
+WARNING  asyncio:unix_events.py:1424 Loop <_UnixSelectorEventLoop running=False closed=True debug=False> that handles pid 66554 is closed
+SAV51-MUTANT no-kill
+=========================== short test summary info ============================
+FAILED .sav51-scratch/tests/pipeline/media/test_media.py::test_a_run_cancelled_by_its_deadline_leaves_no_live_tool[needs-kill]
+FAILED .sav51-scratch/tests/pipeline/media/test_media.py::test_a_run_past_the_tool_timeout_stops_the_tool
+FAILED .sav51-scratch/tests/pipeline/media/test_media.py::test_a_cancellation_during_timeout_cleanup_still_kills_and_reaps_the_tool
+================== 3 failed, 2 passed, 7 deselected in 6.99s ===================

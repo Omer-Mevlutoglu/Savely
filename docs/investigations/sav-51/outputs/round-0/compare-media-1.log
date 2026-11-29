@@ -1,0 +1,219 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+__ test_a_cancellation_during_timeout_cleanup_still_kills_and_reaps_the_tool ___
+
+fut = <coroutine object Process.communicate at 0x10b8b31f0>, timeout = 0.3
+
+    async def wait_for(fut, timeout):
+        """Wait for the single Future or coroutine to complete, with timeout.
+    
+        Coroutine will be wrapped in Task.
+    
+        Returns result of the Future or coroutine.  When a timeout occurs,
+        it cancels the task and raises TimeoutError.  To avoid the task
+        cancellation, wrap it in shield().
+    
+        If the wait is cancelled, the task is also cancelled.
+    
+        If the task suppresses the cancellation and returns a value instead,
+        that value is returned.
+    
+        This function is a coroutine.
+        """
+        # The special case for timeout <= 0 is for the following case:
+        #
+        # async def test_waitfor():
+        #     func_started = False
+        #
+        #     async def func():
+        #         nonlocal func_started
+        #         func_started = True
+        #
+        #     try:
+        #         await asyncio.wait_for(func(), 0)
+        #     except asyncio.TimeoutError:
+        #         assert not func_started
+        #     else:
+        #         assert False
+        #
+        # asyncio.run(test_waitfor())
+    
+    
+        if timeout is not None and timeout <= 0:
+            fut = ensure_future(fut)
+    
+            if fut.done():
+                return fut.result()
+    
+            await _cancel_and_wait(fut)
+            try:
+                return fut.result()
+            except exceptions.CancelledError as exc:
+                raise TimeoutError from exc
+    
+        async with timeouts.timeout(timeout):
+>           return await fut
+                   ^^^^^^^^^
+
+../../../../../.local/share/uv/python/cpython-3.12.15-macos-aarch64-none/lib/python3.12/asyncio/tasks.py:520: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+../../../../../.local/share/uv/python/cpython-3.12.15-macos-aarch64-none/lib/python3.12/asyncio/subprocess.py:201: in communicate
+    stdin, stdout, stderr = await tasks.gather(stdin, stdout, stderr)
+                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../../../.local/share/uv/python/cpython-3.12.15-macos-aarch64-none/lib/python3.12/asyncio/subprocess.py:181: in _read_stream
+    output = await stream.read()
+             ^^^^^^^^^^^^^^^^^^^
+../../../../../.local/share/uv/python/cpython-3.12.15-macos-aarch64-none/lib/python3.12/asyncio/streams.py:706: in read
+    block = await self.read(self._limit)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../../../.local/share/uv/python/cpython-3.12.15-macos-aarch64-none/lib/python3.12/asyncio/streams.py:713: in read
+    await self._wait_for_data('read')
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <StreamReader eof transport=<_UnixReadPipeTransport closed fd=15 closed>>
+func_name = 'read'
+
+    async def _wait_for_data(self, func_name):
+        """Wait until feed_data() or feed_eof() is called.
+    
+        If stream was paused, automatically resume it.
+        """
+        # StreamReader uses a future to link the protocol feed_data() method
+        # to a read coroutine. Running two read coroutines at the same time
+        # would have an unexpected behaviour. It would not possible to know
+        # which coroutine would get the next data.
+        if self._waiter is not None:
+            raise RuntimeError(
+                f'{func_name}() called while another coroutine is '
+                f'already waiting for incoming data')
+    
+        assert not self._eof, '_wait_for_data after EOF'
+    
+        # Waiting for data while paused will make deadlock, so prevent it.
+        # This is essential for readexactly(n) for case when n > self._limit.
+        if self._paused:
+            self._paused = False
+            self._transport.resume_reading()
+    
+        self._waiter = self._loop.create_future()
+        try:
+>           await self._waiter
+E           asyncio.exceptions.CancelledError
+
+../../../../../.local/share/uv/python/cpython-3.12.15-macos-aarch64-none/lib/python3.12/asyncio/streams.py:545: CancelledError
+
+The above exception was the direct cause of the following exception:
+
+self = <app.pipeline.media.tools.FfmpegMediaTools object at 0x10b980590>
+program = '<tmp>/multica-claude-warm-95021422/tmp/pytest-of-<user>/pytest-35/test_a_cancellation_during_tim0/slow_tool'
+arguments = ('-v', 'error', '-show_entries', 'stream=codec_type:format=duration', '-of', 'json', ...)
+
+    async def _run(self, program: str, *arguments: str) -> bytes:
+        name = Path(program).name
+        try:
+            process = await asyncio.create_subprocess_exec(
+                program,
+                *arguments,
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+        except OSError as error:
+            raise MediaToolStartError(
+                f"{name} could not be started ({type(error).__name__})"
+            ) from error
+        try:
+>           output, _ = await asyncio.wait_for(process.communicate(), self._timeout_seconds)
+                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+app/pipeline/media/tools.py:286: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+../../../../../.local/share/uv/python/cpython-3.12.15-macos-aarch64-none/lib/python3.12/asyncio/tasks.py:519: in wait_for
+    async with timeouts.timeout(timeout):
+               ^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <Timeout [expired]>
+exc_type = <class 'asyncio.exceptions.CancelledError'>
+exc_val = CancelledError(), exc_tb = <traceback object at 0x10b97de80>
+
+    async def __aexit__(
+        self,
+        exc_type: Optional[Type[BaseException]],
+        exc_val: Optional[BaseException],
+        exc_tb: Optional[TracebackType],
+    ) -> Optional[bool]:
+        assert self._state in (_State.ENTERED, _State.EXPIRING)
+    
+        if self._timeout_handler is not None:
+            self._timeout_handler.cancel()
+            self._timeout_handler = None
+    
+        if self._state is _State.EXPIRING:
+            self._state = _State.EXPIRED
+    
+            if self._task.uncancel() <= self._cancelling and exc_type is exceptions.CancelledError:
+                # Since there are no new cancel requests, we're
+                # handling this.
+>               raise TimeoutError from exc_val
+E               TimeoutError
+
+../../../../../.local/share/uv/python/cpython-3.12.15-macos-aarch64-none/lib/python3.12/asyncio/timeouts.py:115: TimeoutError
+
+The above exception was the direct cause of the following exception:
+
+tmp_path = PosixPath('<tmp>/multica-claude-warm-95021422/tmp/pytest-of-<user>/pytest-35/test_a_cancellation_during_tim0')
+
+    async def test_a_cancellation_during_timeout_cleanup_still_kills_and_reaps_the_tool(
+        tmp_path: Path,
+    ) -> None:
+        # The tool times out at 0.3 s; while it is being stopped (SIGTERM, refused, then
+        # a wait of up to 0.8 s before SIGKILL), the run's deadline cancels at 0.5 s.
+        program, pid_file, marker = slow_tool(tmp_path, ignore_terminate=True)
+        tools = FfmpegMediaTools(
+            ffmpeg_path=str(program),
+            ffprobe_path=str(program),
+            timeout_seconds=0.3,
+            stop_timeout_seconds=0.8,
+        )
+        started = time.monotonic()
+    
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(DEADLINE_SECONDS):
+>               await tools.probe(tmp_path / "clip.mp4")
+
+tests/pipeline/media/test_media.py:250: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+app/pipeline/media/tools.py:168: in probe
+    output = await self._run(
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <app.pipeline.media.tools.FfmpegMediaTools object at 0x10b980590>
+program = '<tmp>/multica-claude-warm-95021422/tmp/pytest-of-<user>/pytest-35/test_a_cancellation_during_tim0/slow_tool'
+arguments = ('-v', 'error', '-show_entries', 'stream=codec_type:format=duration', '-of', 'json', ...)
+
+    async def _run(self, program: str, *arguments: str) -> bytes:
+        name = Path(program).name
+        try:
+            process = await asyncio.create_subprocess_exec(
+                program,
+                *arguments,
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+        except OSError as error:
+            raise MediaToolStartError(
+                f"{name} could not be started ({type(error).__name__})"
+            ) from error
+        try:
+            output, _ = await asyncio.wait_for(process.communicate(), self._timeout_seconds)
+        except TimeoutError as error:
+            await self._stop_even_if_cancelled(process, name)
+>           raise MediaToolError(f"{name} took longer than {self._timeout_seconds} s") from error
+E           app.pipeline.media.tools.MediaToolError: slow_tool took longer than 0.3 s
+
+app/pipeline/media/tools.py:289: MediaToolError
+=========================== short test summary info ============================
+FAILED tests/pipeline/media/test_media.py::test_a_cancellation_during_timeout_cleanup_still_kills_and_reaps_the_tool
+1 failed in 0.39s

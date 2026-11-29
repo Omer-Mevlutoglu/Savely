@@ -1,0 +1,12 @@
+..                                                                       [100%]
+SAV51-MEDIAN 0.0223 s of 0.0229, 0.0223, 0.0219, 0.0218, 0.0257
+SAV51-MEDIAN 0.0081 s of 0.0084, 0.0079, 0.0081, 0.0077, 0.0083
+============================== slowest durations ===============================
+0.89s call     tests/agent/search/test_retrieval_speed.py::test_a_typical_filtered_vector_search_takes_under_200_ms[entities]
+0.63s setup    tests/agent/search/test_retrieval_speed.py::test_a_typical_filtered_vector_search_takes_under_200_ms[entities]
+0.30s call     tests/agent/search/test_retrieval_speed.py::test_a_typical_filtered_vector_search_takes_under_200_ms[area-hints]
+0.02s teardown tests/agent/search/test_retrieval_speed.py::test_a_typical_filtered_vector_search_takes_under_200_ms[area-hints]
+0.01s setup    tests/agent/search/test_retrieval_speed.py::test_a_typical_filtered_vector_search_takes_under_200_ms[area-hints]
+
+(1 durations < 0.005s hidden.  Use -vv to show these durations.)
+2 passed in 1.86s

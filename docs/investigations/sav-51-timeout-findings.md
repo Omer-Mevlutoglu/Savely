@@ -4,6 +4,15 @@ Findings only. No app code, test, assertion, timeout or shared file was changed.
 proposed fix is in [`sav-51/proposed-test-fix.diff`](sav-51/proposed-test-fix.diff)
 and is **not applied**.
 
+Evidence comes in two kinds, and this report keeps them apart:
+
+- **Harness results** come from `sav-51/media_timeout_timeline.py`. It reproduces the test's scenario and checks the child through the parent's own process handle; it is not the pytest test.
+- **Full-test results** are pytest runs of the real tests, or of the proposed patch applied to an untracked scratch copy.
+
+Round 0 is the first report at `866ee04`. Round 1 is the correction round requested in review; its new evidence is labelled "round 1".
+
+To reproduce from a fresh worktree without `.env`, use [`sav-51/reproduce.sh`](sav-51/reproduce.sh). Every captured pytest output, and what was not retained, is listed in [`sav-51/outputs/README.md`](sav-51/outputs/README.md).
+
 ## What was investigated, and where
 
 | | |
@@ -86,7 +95,7 @@ The 15:29 batch's detail files were overwritten when the harness was extended; i
 |---|---|---|
 | `paused` 0.35 s and 0.45 s (unchanged test setup) | 40 | **40 × `MediaToolError: slow_tool took longer than 0.3 s`**: return code −15 at 0.30–0.32 s, no SIGKILL, reaped, no cleanup cancellation. This deterministically reproduces the reported failure. |
 | `late-start` 0.4 s (control: the shell sleeps *after* `trap`) | 20 | 20 × `TimeoutError`, SIGKILL at 1.10 s, reaped. A late child that already refuses SIGTERM is fine. |
-| `inherited` 0.45 s and 1.5 s (proposed fix, paused the same way) | 30 | 30 × `TimeoutError`, the cancellation arrived during clean-up every time, SIGKILL at 1.10–1.11 s, return code −9, reaped. With a 1.5 s pause, the child is killed while still stopped. |
+| `inherited` 0.45 s and 1.5 s (the proposed SIGTERM block, paused the same way) | 30 | **Harness only:** 30 × `TimeoutError`, the cancellation arrived during clean-up every time, SIGKILL at 1.10–1.11 s, return code −9, reaped. With a 1.5 s pause, all 10 records have no `child_ready`: the child was killed while still stopped, before its Python could write a pid. The harness checks that pid through the parent's handle, so it passes. The test as first proposed (`866ee04`) still read the pid from the file and would have failed. See "Remaining startup bound" below. |
 
 A first injection that ran `sleep` before `trap` was dropped. Bash 3.2 did not die on SIGTERM until its foreground `sleep` ended (elapsed ≈ 0.6 s), which is not what a descheduled shell does.
 
@@ -107,31 +116,73 @@ Every failure with captured output (3 of 3) was `MediaToolError: slow_tool took 
 - **Not tested here:** a cancellation that arrives *during* `asyncio.create_subprocess_exec`. CPython 3.12 closes the transport, which kills the child, and waits for it. This is outside this ticket's scenario, and no evidence points to it.
 - Real `ffmpeg`/`ffprobe` are signed, reused binaries and don't refuse SIGTERM, so the test's readiness race has no production counterpart.
 
-### The same gap in two sibling tests (not observed failing)
+### The same start-up dependence in sibling tests
 
-`slow_tool(ignore_terminate=True)` is also used by:
+These tests read the child's pid from the file its Python writes (`wait_for_pid`). A child that dies before its Python starts never writes it, so each of these **fails** with `TimeoutError: the tool never recorded its pid` after 3 s:
 
-- `test_a_run_past_the_tool_timeout_stops_the_tool`: SIGTERM at 0.5 s. If the shell is not ready by then, the shell dies before Python writes the pid, and `wait_for_pid` raises "the tool never recorded its pid" after 3 s.
-- `test_a_run_cancelled_by_its_deadline_leaves_no_live_tool[needs-kill]`: if the shell is not ready, the test still passes, but the SIGKILL path is not exercised.
+- `test_a_run_past_the_tool_timeout_stops_the_tool`;
+- `test_a_run_cancelled_by_its_deadline_leaves_no_live_tool[needs-kill]`. Correction: the round-0 report said this one would pass without exercising SIGKILL. It fails instead, because its pid-file assertion runs first.
+- `test_a_run_cancelled_by_its_deadline_leaves_no_live_tool[terminates]`, newly found in round 1. Its child doesn't refuse SIGTERM, so a child that isn't running Python by the 0.5 s deadline dies without a pid file.
+
+Until round 1 none of them had failed in a recorded natural run. In round 1, `[terminates]` failed once without any injected delay, in the full suite at 17:06 (§4). They were also made to fail by starting the child late through the read-only `sav51_startup_delay` plugin (full-test results, unpatched files, `outputs/round-1/unpatched-delay-*.log`):
+
+| Child started | `[terminates]` | `[needs-kill]` | `…cancelled_task…` | `…past_the_tool_timeout…` | `…cancellation_during_timeout_cleanup…` |
+|---|---|---|---|---|---|
+| 0.45 s late | FAILED (never recorded its pid) | passed | passed | passed | FAILED (`MediaToolError: slow_tool took longer than 0.3 s`) |
+| 1.5 s late | FAILED (pid) | FAILED (pid) | passed | FAILED (pid) | FAILED (`MediaToolError`) |
 
 ## Proposed smallest fix (not applied; owner review first)
 
-Test-only, in `tests/pipeline/media/test_media.py`, 30 lines added and 6 changed: [`sav-51/proposed-test-fix.diff`](sav-51/proposed-test-fix.diff). No app code, timeout, retry, skip or `conftest.py` change, and every existing assertion is kept.
+Test-only, in `tests/pipeline/media/test_media.py`, 69 lines added and 14 changed: [`sav-51/proposed-test-fix.diff`](sav-51/proposed-test-fix.diff), revised in round 1. No app code, timeout, retry, skip or `conftest.py` change.
 
-1. **Refuse SIGTERM from the child's first instruction.** A `refusing_sigterm()` context manager blocks SIGTERM (`signal.pthread_sigmask`) in the test's thread while the tool is started and run, and restores the mask afterwards.
+1. **Refuse SIGTERM from the child's first instruction.** `refusing_sigterm()` blocks SIGTERM (`signal.pthread_sigmask`) in the test's thread while the tool is started and run, and restores the mask afterwards.
    - A forked child inherits that mask, so an early SIGTERM stays pending instead of killing the shell, and `trap '' TERM` then discards it.
-   - SIGKILL can't be blocked, so the stop-then-kill-then-reap path is exercised every time, however late the child is scheduled.
-   - It is used in the three `ignore_terminate=True` tests.
-   - The test process itself only has SIGTERM delayed in that thread, for about 1.1 s at most.
-2. **Prove the scenario happened.** The failing test also asserts that the deadline's `TimeoutError` comes from a `CancelledError` raised inside the tool-timeout handler. Without this, a scheduling surprise could make the test pass without a cancellation ever arriving during clean-up.
+   - SIGKILL can't be blocked, so the stop-then-kill-then-reap path runs however late the child is scheduled.
+   - It is used in the three tests whose tool must refuse SIGTERM.
+   - The test process only has SIGTERM delayed in that one thread, for about 1.1 s at most.
+2. **Check the exact child through the parent's handle, not through the child (new in round 1).** `started_tools(monkeypatch)` keeps the `Process` handle of every child the tools start. It wraps `asyncio.create_subprocess_exec` for that test only, so the child is the one the code under test started and signals. `assert_stopped_and_reaped()` then requires:
+   - exactly one child;
+   - its return code is minus the expected signal (SIGKILL for a tool that refuses SIGTERM, SIGTERM for one that doesn't), which proves how it ended;
+   - it no longer exists (`os.kill(pid, 0)`);
+   - it is reaped (`os.waitpid(pid, WNOHANG)` raises `ChildProcessError`, so no zombie is left);
+   - if the child got as far as writing its pid, that pid is the handle's.
 
-**Remaining assumption after the fix:** the parent's event loop must start the tool and fire the 0.3 s tool timeout before the 0.5 s deadline. Measured spawn: 4–17 ms. If that ever fails, the new assertion fails loudly instead of passing for the wrong reason.
+   This replaces the pid-file read in the three tests above and in the two `[…by_its_deadline…]` cases. The old check, "the pid the child wrote is not running", becomes "the parent's own child was killed by the expected signal, is gone and is reaped". That is stronger, and it holds when the child never ran. Owner question: is the pid file now being optional acceptable? It can't exist when the kill lands before the child's Python starts.
 
-**Verification once approved:**
+   `test_a_cancelled_task_stops_the_tool_and_stays_cancelled` keeps `wait_for_pid` unchanged: there it is the readiness gate before cancelling, and a late child just makes it wait longer.
+3. **Prove the scenario happened.** The failing test also asserts that the deadline's `TimeoutError` comes from a `CancelledError` raised inside the tool-timeout handler. Without this, a scheduling surprise could make the test pass without a cancellation ever arriving during clean-up.
 
-- the patched test passes repeatedly: done ahead of approval, from a scratch copy, without editing the repository file. The five slow-tool tests passed 10 of 10 times (15:49–15:51);
-- the harness's `inherited` mode passes with the child paused 0.45 s and 1.5 s, where the unchanged setup fails 40 of 40;
-- mutation checks, run serially in the pytest slot: removing the shield loop in `_stop_even_if_cancelled`, or the SIGKILL step in `_stop`, must make the patched test fail.
+All existing assertions on the outcome, the elapsed bound (`< 0.3 + 2 × 0.8 + 0.5` s) and the never-written marker are kept, with the same numbers.
+
+### Remaining startup bound
+
+- **Child side: none left in the patched tests.** A child stopped until after SIGKILL is killed while still stopped and reaped. Its pid comes from the handle, so the test no longer needs it to run.
+- **Parent side: unchanged.** The test's own event loop must start the tool and fire the 0.3 s tool timeout before the 0.5 s deadline (measured spawn 4–17 ms). If that fails, assertion 3 fails loudly instead of passing for the wrong reason.
+
+### Verification
+
+**Harness only (round 0):** `inherited` mode, child paused 0.45 s and 1.5 s, 30 of 30 runs as above. The unchanged setup fails 40 of 40 under the same pauses. This verifies the SIGTERM block, not the revised test.
+
+**Full test, round 0, superseded:** the first proposed patch passed 10 of 10 runs of the five slow-tool tests, with no start-up delay (15:49–15:51 UTC). Only the summary lines were kept. That patch is replaced by the revised one, so these runs don't verify it.
+
+**Full test, round 1, the revised patch.** It was applied with `patch -p1` to an untracked copy at `.sav51-scratch/tests/pipeline/media/test_media.py`; the repository file was not edited. The five slow-tool tests ran with `-k "deadline_leaves_no_live_tool or cancelled_task_stops or past_the_tool_timeout or cancellation_during_timeout"`, and every child was started late (SIGSTOP right after spawn, SIGCONT later) by `plugins/sav51_startup_delay.py`. Commands are `reproduce.sh unpatched|patched|mutant`, outputs are in `outputs/round-1/`, and runs were taken 29 Nov 16:44–16:50 UTC at worktree head `866ee04` with the round-1 files present:
+
+| Run | Child started | Result |
+|---|---|---|
+| `patched-delay-0-{1,2,3}` | stopped and continued at once (delay 0) | 3 × 5 passed |
+| `patched-delay-0.45-{1,2,3}` | 0.45 s late | 3 × 5 passed |
+| `patched-delay-1.5-{1,2,3}` | 1.5 s late | 3 × 5 passed. In each run the plugin's summary lists three children killed while still stopped ("gone before SIGCONT"), and the cancelled-task test's child continued after 1.50 s (that test waits for its pid). The fifth test (`…past_the_tool_timeout…`, SIGKILL at about 1.3 s) ended before its SIGCONT was due, so it has no line. |
+| `unpatched-delay-0.45`, `unpatched-delay-1.5` | the files as they are | 2 and 4 of 5 failed (table above) |
+| `patched-mutant-no-shield` | no delay plugin; `_stop_even_if_cancelled` without the shield | `…cancellation_during_timeout_cleanup…` FAILED: `assert None == -SIGKILL` (the cancellation cut the stop short, so the child was not reaped); 4 passed |
+| `patched-mutant-no-kill` | no delay plugin; `_stop` without SIGKILL | `[needs-kill]`, `…past_the_tool_timeout…` and `…cancellation_during_timeout_cleanup…` FAILED; 2 passed |
+
+The mutants replace one method in the pytest process only (`plugins/sav51_mutants.py`); the app's files are unchanged.
+
+**Limits:**
+
+- 9 runs per patched case is a small sample.
+- The delay plugin stops the child a few milliseconds after spawn. The ~200 ms first-line latency measured above makes it very likely, but not certain, that the stop lands before `trap`; the patched tests don't depend on that.
+- These runs didn't overlap another test run at their start (checked on the host and in containers before each one). SAV-53 started a containerized full run at 16:50:37, three seconds after the last mutant run ended.
 
 Alternatives not proposed:
 
@@ -204,23 +255,56 @@ Base `2b3e84c`, 15:41:50–15:43:32 UTC: **1 failed, 1898 passed, 48 skipped** (
 
 **Not a quiet run:** SAV-53's containerized pytest started 7 s after this run began, and the two overlapped. No full suite was run at `ee469d9`; its comparison above is limited to the three files.
 
-## Commands
+**Round 1, worktree head `866ee04` with the round-1 files present** (test and app files identical to base), 17:06:14 UTC, no other runner at its start or end: **2 failed, 1897 passed, 48 skipped** (100.8 s), in `outputs/round-1/full-attempt-2.log`. The two failures:
+
+- `tests/db/test_db_schema.py::test_items_are_ranked_by_embedding_similarity` again (SAV-52);
+- `tests/pipeline/media/test_media.py::test_a_run_cancelled_by_its_deadline_leaves_no_live_tool[terminates]`, with `TimeoutError: the tool never recorded its pid`, without any injected delay. Its child had not written its pid by the time it was killed. This is a natural case of the start-up dependence described in §1, in a sibling of the investigated test. The revised proposal covers it.
+
+The earlier attempt at 16:55:24 is invalid (recipe password mismatch, 442 errors), as listed in the outputs index. **The full-suite gate is not green.** Both failures are on unchanged code and stay open; no waiver is implied.
+
+## Reproducing (round 1: runnable without `.env`)
+
+[`sav-51/reproduce.sh`](sav-51/reproduce.sh) holds the complete dummy Compose configuration:
+
+- Postgres `127.0.0.1:45510`, Redis `127.0.0.1:46510` and API port `47510`, each overridable;
+- the dummy values `docker-compose.yml` requires for services the recipe never starts;
+- `TEST_DATABASE_ADMIN_URL` and `TEST_REDIS_URL` pointing at that project.
+
+None of these is a real credential. Before every pytest run, the recipe refuses to start while another pytest or mutmut runs on the host or in a container. Each run's complete output goes to `$SAV51_OUT`.
+
+From the worktree root:
 
 ```sh
-# worktree, venv, Compose (dummy local credentials, no .env)
-git -C <main repo> fetch origin
-git -C <main repo> worktree add <worktrees>/sav-51-media-timeout-investigation -b sav-51-media-timeout-investigation origin/main
-uv venv --python 3.12 && uv pip install -e ".[dev]"
-docker compose -p savedagent-sav-51-media-timeout-investigation up --detach --wait db redis   # 127.0.0.1:45510 / 46510
-
-# timeline harness (no pytest; checked with pgrep first)
-PYTHONPATH=. .venv/bin/python docs/investigations/sav-51/media_timeout_timeline.py --mode test --runs 100 --details <file>.jsonl
-PYTHONPATH=. .venv/bin/python docs/investigations/sav-51/media_timeout_timeline.py --mode paused --delay 0.45 --runs 20
-PYTHONPATH=. .venv/bin/python docs/investigations/sav-51/media_timeout_timeline.py --mode inherited --delay 1.5 --runs 10
-
-# pytest, one process at a time, after `pgrep -fl pytest` showed none
-TEST_DATABASE_ADMIN_URL=postgresql+asyncpg://savely:<local>@127.0.0.1:45510/postgres \
-TEST_REDIS_URL=redis://127.0.0.1:46510/0 .venv/bin/pytest -p no:cacheprovider [<target>]
+docs/investigations/sav-51/reproduce.sh setup               # venv + this project's db and redis
+docs/investigations/sav-51/reproduce.sh harness test 0 100   # timeline harness, unchanged scenario
+docs/investigations/sav-51/reproduce.sh harness paused 0.45 20
+docs/investigations/sav-51/reproduce.sh harness inherited 1.5 10
+docs/investigations/sav-51/reproduce.sh media 10             # pytest tests/pipeline/media/test_media.py::test_a_cancellation_during_timeout_cleanup_still_kills_and_reaps_the_tool
+docs/investigations/sav-51/reproduce.sh deadline 3           # pytest --durations=0 tests/pipeline/test_worker_deadline.py
+docs/investigations/sav-51/reproduce.sh speed 3              # pytest -p sav51_median_probe tests/agent/search/test_retrieval_speed.py
+docs/investigations/sav-51/reproduce.sh unpatched 1.5        # five slow-tool tests, children started 1.5 s late
+docs/investigations/sav-51/reproduce.sh patched 1.5 3        # same, proposed patch on .sav51-scratch/
+docs/investigations/sav-51/reproduce.sh mutant no-shield     # patched tests against a mutant
+docs/investigations/sav-51/reproduce.sh full                 # the whole suite
+docs/investigations/sav-51/reproduce.sh clean                # remove .sav51-scratch/
+docs/investigations/sav-51/reproduce.sh stop                 # stop this Compose project only
 ```
 
-The SAV-50 comparison ran in a detached worktree, `SavedAgents-worktrees/sav-51-compare-ee469d9`, with its own venv and the same Compose services. It was removed afterwards.
+The pytest plugins live in [`sav-51/plugins/`](sav-51/plugins/) and are loaded with `-p` from `PYTHONPATH=docs/investigations/sav-51/plugins`:
+
+- `sav51_median_probe` prints the retrieval test's medians;
+- `sav51_startup_delay` starts children late;
+- `sav51_mutants` breaks one clean-up guarantee in the pytest process.
+
+None of them edits a file.
+
+**Round 0 differed:** it ran the same commands by hand, with an untracked environment file holding the same kind of dummy values, Postgres password `sav51-local`, and the median probe loaded from outside the repository. The recipe keeps that password, because Postgres keeps the one a volume was created with. Round 1's first full run used a different dummy password against the existing volume and errored (below).
+
+The SAV-50 comparison in round 0 ran in a detached worktree, `SavedAgents-worktrees/sav-51-compare-ee469d9`, with its own venv and the same Compose services; it was removed afterwards. To repeat it, check out `ee469d9` in a detached worktree and run the `media`, `deadline` and `speed` steps there with this script copied in.
+
+## Test-slot record (round 1)
+
+- **16:40:15 UTC:** checking the recipe's guard, I ran `reproduce.sh media 1` by mistake, before the explicit SAV-51 reservation. The guard found no runner, and one single-test pytest ran (4 s, passed): `outputs/round-1/media-1-guard-check-before-reservation.log`.
+- **16:40:47:** the guard refused to start while SAV-53's containerized full run was active. The batch started at 16:44:01, once nothing was running.
+- **16:46:38 and 16:50:34:** the guard refused again; SAV-53 started containerized runs at 16:50:37 and 16:56:33. The round-1 full suite started in the gap at 16:55:24 and errored (recipe password). The retry at 17:06:14 ran with no other runner at its start or end, and SAV-51 released the slot after it.
+- **16:40:47** above: SAV-53's run was active at that moment; its exact start time was not recorded.

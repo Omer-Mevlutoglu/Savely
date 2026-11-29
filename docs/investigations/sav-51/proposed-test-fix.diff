@@ -1,5 +1,5 @@
---- a/tests/pipeline/media/test_media.py	2026-11-29 18:29:06
-+++ b/tests/pipeline/media/test_media.py	2026-11-29 18:29:06
+--- a/tests/pipeline/media/test_media.py
++++ b/tests/pipeline/media/test_media.py
 @@ -3,9 +3,12 @@
  import asyncio
  import os
@@ -13,15 +13,17 @@
  from pathlib import Path
  
  import pytest
-@@ -136,11 +139,14 @@
+@@ -136,11 +139,16 @@
  
  
  def slow_tool(tmp_path: Path, *, ignore_terminate: bool = False) -> tuple[Path, Path, Path]:
 -    """A stand-in for ffprobe that records its pid, works for a while, then leaves a marker."""
 +    """A stand-in for ffprobe that records its pid, works for a while, then leaves a marker.
 +
-+    With `ignore_terminate`, start it inside `refusing_sigterm()`: its shell only
-+    reaches `trap` after it is scheduled, and a SIGTERM sent before that kills it.
++    With `ignore_terminate`, run it inside `refusing_sigterm()`: its shell only
++    reaches `trap` once it is scheduled, and a SIGTERM sent before that kills it.
++    A child stopped before its Python starts never writes the pid file, so the
++    tests check the exact child through `started_tools()` instead.
 +    """
      pid_file = tmp_path / "tool.pid"
      marker = tmp_path / "tool.finished"
@@ -31,12 +33,10 @@
      trap = "trap '' TERM\n" if ignore_terminate else ""
      script = tmp_path / "slow_tool.py"
      script.write_text(
-@@ -180,6 +186,24 @@
- 
- async def wait_for_pid(pid_file: Path) -> int:
+@@ -182,19 +190,69 @@
      return await asyncio.to_thread(read_pid, pid_file)
-+
-+
+ 
+ 
 +@contextmanager
 +def refusing_sigterm(refuse: bool = True) -> Iterator[None]:
 +    """Start tools that refuse SIGTERM from their first instruction.
@@ -53,29 +53,95 @@
 +        yield
 +    finally:
 +        signal.pthread_sigmask(signal.SIG_SETMASK, previous)
- 
- 
++
++
++def started_tools(monkeypatch: pytest.MonkeyPatch) -> list[asyncio.subprocess.Process]:
++    """Collect the handle of every child the tools start, as their parent sees it."""
++    started: list[asyncio.subprocess.Process] = []
++    spawn = asyncio.create_subprocess_exec
++
++    async def spawn_and_keep(
++        program: str, *arguments: str, **options: object
++    ) -> asyncio.subprocess.Process:
++        process = await spawn(program, *arguments, **options)  # type: ignore[arg-type]
++        started.append(process)
++        return process
++
++    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn_and_keep)
++    return started
++
++
++def assert_stopped_and_reaped(
++    children: list[asyncio.subprocess.Process], pid_file: Path, by: signal.Signals
++) -> None:
++    """The one child was ended by `by`, is gone and reaped, and was the tool that ran."""
++    [child] = children
++    assert child.returncode == -by
++    assert not is_running(child.pid)
++    with pytest.raises(ChildProcessError):
++        os.waitpid(child.pid, os.WNOHANG)
++    # A child stopped before its Python started has written no pid (or not all of it).
++    recorded = pid_file.read_text() if pid_file.exists() else ""
++    if recorded:
++        assert int(recorded) == child.pid
++
++
  @pytest.mark.parametrize("ignore_terminate", [False, True], ids=["terminates", "needs-kill"])
-@@ -189,7 +213,7 @@
+ async def test_a_run_cancelled_by_its_deadline_leaves_no_live_tool(
+-    tmp_path: Path, ignore_terminate: bool
++    tmp_path: Path, ignore_terminate: bool, monkeypatch: pytest.MonkeyPatch
+ ) -> None:
      program, pid_file, marker = slow_tool(tmp_path, ignore_terminate=ignore_terminate)
      tools = tool_runner(program, timeout_seconds=60)
++    children = started_tools(monkeypatch)
  
 -    with pytest.raises(TimeoutError):
 +    with pytest.raises(TimeoutError), refusing_sigterm(ignore_terminate):
          async with asyncio.timeout(DEADLINE_SECONDS):
              await tools.probe(tmp_path / "clip.mp4")
  
-@@ -216,7 +240,7 @@
+-    pid = await wait_for_pid(pid_file)
+-    assert not is_running(pid)
++    stopped_by = signal.SIGKILL if ignore_terminate else signal.SIGTERM
++    assert_stopped_and_reaped(children, pid_file, by=stopped_by)
+     await asyncio.sleep(SLOW_TOOL_SECONDS - DEADLINE_SECONDS + 0.5)
+     assert not await asyncio.to_thread(marker.exists)
+ 
+@@ -212,14 +270,17 @@
+     assert not is_running(pid)
+ 
+ 
+-async def test_a_run_past_the_tool_timeout_stops_the_tool(tmp_path: Path) -> None:
++async def test_a_run_past_the_tool_timeout_stops_the_tool(
++    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
++) -> None:
      program, pid_file, _ = slow_tool(tmp_path, ignore_terminate=True)
      tools = tool_runner(program, timeout_seconds=DEADLINE_SECONDS)
++    children = started_tools(monkeypatch)
  
 -    with pytest.raises(MediaToolError, match="took longer"):
 +    with pytest.raises(MediaToolError, match="took longer"), refusing_sigterm():
          await tools.probe(tmp_path / "clip.mp4")
  
-     assert not is_running(await wait_for_pid(pid_file))
-@@ -245,11 +269,15 @@
+-    assert not is_running(await wait_for_pid(pid_file))
++    assert_stopped_and_reaped(children, pid_file, by=signal.SIGKILL)
+ 
+ 
+ def tool_runner(program: Path, *, timeout_seconds: float) -> FfmpegMediaTools:
+@@ -232,7 +293,7 @@
+ 
+ 
+ async def test_a_cancellation_during_timeout_cleanup_still_kills_and_reaps_the_tool(
+-    tmp_path: Path,
++    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+ ) -> None:
+     # The tool times out at 0.3 s; while it is being stopped (SIGTERM, refused, then
+     # a wait of up to 0.8 s before SIGKILL), the run's deadline cancels at 0.5 s.
+@@ -243,15 +304,19 @@
+         timeout_seconds=0.3,
+         stop_timeout_seconds=0.8,
      )
++    children = started_tools(monkeypatch)
      started = time.monotonic()
  
 -    with pytest.raises(TimeoutError):
@@ -84,10 +150,13 @@
              await tools.probe(tmp_path / "clip.mp4")
  
      elapsed = time.monotonic() - started
+-    pid = await wait_for_pid(pid_file)
+-    assert not is_running(pid)
 +    # The deadline's cancellation came while the timed-out tool was being stopped:
 +    # it was raised again from inside the tool timeout's handler.
 +    assert isinstance(raised.value.__cause__, asyncio.CancelledError)
 +    assert isinstance(raised.value.__cause__.__context__, TimeoutError)
-     pid = await wait_for_pid(pid_file)
-     assert not is_running(pid)
++    assert_stopped_and_reaped(children, pid_file, by=signal.SIGKILL)
      # Bounded: the tool timeout plus SIGTERM's grace and SIGKILL's wait, with slack.
+     assert elapsed < 0.3 + 2 * 0.8 + 0.5
+     await asyncio.sleep(SLOW_TOOL_SECONDS)
