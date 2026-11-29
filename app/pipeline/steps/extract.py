@@ -9,8 +9,9 @@ several entities.
 so it needs an entity, and the text named none, the escalation model watches
 the stored video or image itself (for example a silent reel whose only
 information is a text overlay) and fills in the same schema. Its answer is used
-when it names an entity. A reel shared by DM has no stored media, so it can't
-be escalated.
+when it names an entity. A mention without a name, such as a venue the post
+only places in an area, does not count as named. A reel shared by DM has no
+stored media, so it can't be escalated; its unnamed mentions are kept.
 
 A reply that doesn't follow the schema is an error, and the job is tried again.
 Its content is never quoted in the error.
@@ -291,4 +292,6 @@ def _needs_escalation(
 ) -> bool:
     if type_name is None or registry.get(type_name).resolver is None:
         return False
-    return isinstance(extraction, EntityExtraction) and not extraction.entities
+    if not isinstance(extraction, EntityExtraction):
+        return False
+    return not any(mention.is_named() for mention in extraction.entities)

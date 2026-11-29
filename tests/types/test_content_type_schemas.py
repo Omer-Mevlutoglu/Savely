@@ -171,6 +171,48 @@ def test_place_accepts_a_cuisine_nobody_listed_in_any_language(cuisine: str) -> 
     assert extraction.entities[0].cuisine == cuisine
 
 
+# SAV-49: a reel about an unnamed lasagna place in Kadıköy was stored with the
+# area as the venue's name. The name may now be null, so the area and cuisine
+# are kept without inventing a name.
+PLACE_WITHOUT_NAME: Payload = {
+    "summary": "Kadıköy'de lazanya yapan bir yer.",
+    "category": "restaurant",
+    "tags": ["lasagna"],
+    "entities": [{"name": None, "area_hint": "Kadıköy", "cuisine": "italian"}],
+}
+
+
+def test_a_place_the_post_does_not_name_keeps_its_area_and_cuisine_without_a_name() -> None:
+    extraction = PlaceExtraction.model_validate(PLACE_WITHOUT_NAME)
+
+    [mention] = extraction.entities
+    assert mention.name is None
+    assert mention.area_hint == "Kadıköy"
+    assert mention.cuisine == "italian"
+    assert not mention.is_named()
+
+
+def test_a_named_place_is_named() -> None:
+    [mention] = PlaceExtraction.model_validate(PLACE_SINGLE).entities
+
+    assert mention.is_named()
+
+
+def test_the_place_schema_lets_the_model_answer_null_for_the_name() -> None:
+    json_schema = PlaceExtraction.model_json_schema()
+    name = json_schema["$defs"]["PlaceMention"]["properties"]["name"]
+
+    assert {"type": "null"} in name["anyOf"]
+    assert "name" in json_schema["$defs"]["PlaceMention"]["required"]
+    assert "area" in name["description"]
+
+
+def test_a_movie_mention_is_always_named() -> None:
+    [mention] = MovieExtraction.model_validate(MOVIE_SINGLE).entities
+
+    assert mention.is_named()
+
+
 @pytest.mark.parametrize(
     "payload",
     [

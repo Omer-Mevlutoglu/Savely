@@ -147,6 +147,49 @@ async def test_without_stored_media_there_is_nothing_to_escalate_with(tmp_path: 
     assert result.escalation is Escalation.NO_MEDIA
 
 
+def unnamed_place_extraction() -> dict[str, object]:
+    """A place post that says where the venue is and what it serves, but not its name."""
+    document = place_extraction(category="restaurant")
+    document["entities"] = [{"name": None, "area_hint": "Kadıköy", "cuisine": "italian"}]
+    return document
+
+
+async def test_a_venue_without_a_name_escalates_to_the_video_model(tmp_path: Path) -> None:
+    text = FakeGenerator([structured_reply(unnamed_place_extraction())])
+    escalation = FakeGenerator(
+        [structured_reply(place_extraction(("Sign Café", None)), model=ESCALATION_MODEL)]
+    )
+    media = await stored(tmp_path, MediaKind.VIDEO, "video.mp4")
+
+    result = await extractor(tmp_path, text, escalation).extract("place", POST, media)
+
+    assert result.escalation is Escalation.FOUND
+    assert result.document["entities"][0]["name"] == "Sign Café"  # type: ignore[index]
+
+
+async def test_an_escalation_that_names_nothing_keeps_the_unnamed_venue(tmp_path: Path) -> None:
+    text_document = unnamed_place_extraction()
+    text = FakeGenerator([structured_reply(text_document)])
+    escalation = FakeGenerator([structured_reply(unnamed_place_extraction())])
+    media = await stored(tmp_path, MediaKind.VIDEO, "video.mp4")
+
+    result = await extractor(tmp_path, text, escalation).extract("place", POST, media)
+
+    assert result.escalation is Escalation.NOT_FOUND
+    assert result.document == text_document
+
+
+async def test_a_dm_reel_keeps_the_area_of_a_venue_it_does_not_name(tmp_path: Path) -> None:
+    text = FakeGenerator([structured_reply(unnamed_place_extraction())])
+
+    result = await extractor(tmp_path, text).extract("place", POST, NO_MEDIA)
+
+    assert result.escalation is Escalation.NO_MEDIA
+    assert result.document["entities"] == [  # type: ignore[comparison-overlap]
+        {"name": None, "area_hint": "Kadıköy", "cuisine": "italian"}
+    ]
+
+
 async def test_a_reply_that_breaks_the_schema_fails_without_quoting_it(tmp_path: Path) -> None:
     secret = "synthetic private caption text"
     broken = {**open_extraction(), "category": "", "unexpected": secret}

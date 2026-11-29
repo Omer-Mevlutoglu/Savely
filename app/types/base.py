@@ -81,6 +81,13 @@ class EntityMention(ExtractionModel):
     Types with a resolver subclass this with the fields their resolver searches by.
     """
 
+    def is_named(self) -> bool:
+        """Return whether the post names the thing, so a resolver can look it up.
+
+        A type whose mentions may leave the name out overrides this.
+        """
+        return True
+
 
 # A post that fits no built-in type is extracted with exactly this schema, so it keeps
 # its category, tags and summary. A built-in type's schema extends it.
