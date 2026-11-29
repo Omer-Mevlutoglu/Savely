@@ -40,3 +40,42 @@ The extraction already stores what the reel said for each mention, in `saved_ite
 - "Show me the reels I saved in Kadıköy" is answered at L0 from the reel's own words, with no fallback notice, in any language and script.
 - Hints are only as good as the extraction. A reel that names the wrong area is found under that area until a resolver links the place (Phase 2).
 - Nothing new is stored, and no schema, dependency, model call or cost is added. "Delete my data" is unaffected: hints live in `saved_item.fields`, which it already deletes.
+
+## Update: every spelling of an area, and venues without a name (SAV-49, 28 Nov 2026)
+
+### Context
+
+In the Instagram retest on 26–27 Nov 2026 two saves had the area hint Kadıköy: one written "Kadıköy", the other "kadıköy". "Places in Kadıköy" found only one. The second save also had the area as its venue's name: `{name: "Kadıköy", area_hint: "kadıköy", cuisine: "italian"}`.
+
+A synthetic reproduction (`tests/agent/search/test_area_spellings.py`) showed the cause of the miss:
+
+- Hints are stored as the post wrote them; only vocabulary fields are put in one form at indexing time. One user can have the same area in several spellings.
+- Normalization took the **first** saved value that equals the wording trimmed and lower-cased, and the filter then compared that one spelling **exactly**. "Kadıköy" found only the "Kadıköy" save, "kadıköy" only the other, whichever came first.
+- Python lower-cases "I" to "i" and "İ" to "i̇", so "KADIKÖY" was not even an exact hit for "Kadıköy", and "BEŞİKTAŞ" not for "Beşiktaş" (record 0014 accepted the second).
+- When the decision model was asked, both spellings were offered as separate options, so its probability could be split between two answers that mean the same thing.
+
+The name came from the schema: `PlaceMention.name` was required and could not be empty, and a mention was the only place to keep the area and the cuisine. For a venue the post doesn't name, the model could drop the mention (and with it the area) or fill in the name with something else. Whether the real reel names the restaurant is checked locally by the owner, outside the repository.
+
+### Decision
+
+1. **A spelling form for the user's own values** (`spelling_form()` in `app/agent/search/normalization.py`): Unicode compatibility form, upper case, then lower case, with the dot of a capital "İ" dropped and white space collapsed. Spellings that differ only in case, white space or Unicode composition share a form, in any script: "Kadıköy", "kadıköy" and "KADIKÖY"; "İzmir", "Izmir" and "izmir"; "Straße" and "STRASSE"; full- and half-width forms. Dotted and dotless i are case variants of one letter, as in Turkish and Azerbaijani. Marks that change a letter stay, so "Kadikoy" is still a spelling for the decision model to judge, and a Devanagari vowel sign is never dropped. No list of places, languages or letters is involved; the only special case is the dot Unicode adds when it lower-cases "İ".
+2. **Normalization returns every spelling.** An exact hit, or the decision model's pick, carries every value of the user's saves with that form (`NormalizedWording.spellings`), e.g. ("Kadıköy", "kadıköy"). The first one, in code-point order, is the value shown.
+3. **An area matches any of its spellings**: the address levels of a linked entity, the parts of an unresolved mention's hint, and L2's widening to the city. Other filters compare values the vocabulary already stores in one form, so they are unchanged.
+4. **One option per spelling form.** The decision model sees "Kadıköy" once, not "Kadıköy" and "kadıköy".
+5. **A place's name may be null.** `PlaceMention.name` is `NonEmptyText | None`. The schema tells the model to leave it null when the post doesn't name the venue, never to use the area, street, dish or kind of place as a name, and to keep an unnamed venue as a mention so its area and cuisine are stored. An empty string is still rejected.
+6. **An unnamed venue is not "an entity found".** `EntityMention.is_named()` (true by default; a place is named when it has a name) decides the escalation: a post whose mentions are all unnamed escalates to the video model when its media is stored, and the video model's answer is used only when it names one. A reel shared by DM has no stored media, so its unnamed mention is kept as it is.
+
+### Alternatives considered
+
+- **Compare in SQL with `lower()` or `ILIKE`**: Postgres case mapping depends on the database's collation and differs from Python's, so normalization and the filter would disagree on "İ". Matching the exact stored spellings keeps one rule, in Python.
+- **Store hints in one form at indexing time**: a pipeline change and a re-index of every save, and it loses the post's own spelling. Not needed for search.
+- **Python's `casefold()`**: maps "İ" to "i̇" and keeps "ı" apart from "i", so Turkish casing still fails.
+- **Strip every combining mark** (accent-insensitive): would merge different words in scripts whose vowels are marks, such as Devanagari or Thai.
+- **Tell the extraction prompt to keep hints as written** instead of lower-casing them: would not fix saves already stored, nor a user who types another case. It is proposed separately for the owner's decision.
+
+### Consequences
+
+- "Places in Kadıköy" finds both saves of the retest at L0, in any case the user types. No re-index is needed: the stored hints are read as they are.
+- Existing saves keep what they have. A save whose name holds the area keeps that name until it is indexed again; search does not read names, so it is still found by its area.
+- The resolver (SAV-15, Phase 2) must skip unnamed mentions or search by the area and cuisine alone.
+- No schema, migration, dependency, model call or prompt-version change. The extraction schema's wording for `name` and `entities` changed, so the text model's behaviour must be checked on real reels before the push (SAV-22, 24 Nov update).
