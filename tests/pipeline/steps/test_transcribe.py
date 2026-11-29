@@ -6,13 +6,12 @@ from pathlib import Path
 import pytest
 
 from app.models.clients.transcriber import FallbackTranscriber
-from app.models.errors import ModelUnavailableError, TranscriptionFailedError
+from app.models.errors import ModelCreditsError, ModelUnavailableError
 from app.models.fakes import FakeTranscriber
 from app.pipeline.media.storage import LocalMediaStore
 from app.pipeline.media.tools import AUDIO_FORMAT, MediaProbe
 from app.pipeline.steps.fetch import MediaKind, StoredMedia, UnavailableReason
 from app.pipeline.steps.transcribe import (
-    IncompleteTranscriptionError,
     SpeechOutcome,
     SpeechToText,
     count_speech_characters,
@@ -160,22 +159,74 @@ def test_speech_characters_are_letters_digits_and_marks_in_any_script(
     assert count_speech_characters(text) == expected
 
 
-async def test_a_failure_on_both_models_is_an_error_not_silence(tmp_path: Path) -> None:
+async def test_a_failure_on_both_models_is_a_failed_transcription_not_silence(
+    tmp_path: Path,
+) -> None:
     store, media = await stored_video(tmp_path, has_audio=True)
     primary = FakeTranscriber([unavailable_error(PRIMARY_STT_MODEL)])
     fallback = FakeTranscriber([unavailable_error(FALLBACK_STT_MODEL)])
 
-    with pytest.raises(TranscriptionFailedError):
-        await speech_to_text(store, primary, fallback).transcribe(media)
+    result = await speech_to_text(store, primary, fallback).transcribe(media)
+
+    assert result.outcome is SpeechOutcome.FAILED
+    assert result.failed
+    assert not result.has_speech
+    assert result.speech_text is None
+    assert result.error is not None and result.error.startswith("TranscriptionFailedError")
+    output = result.to_output()
+    assert output["outcome"] == "failed"
+    assert output["has_speech"] is False
+    assert output["attempts"] == [
+        {"model": PRIMARY_STT_MODEL, "outcome": "error", "error": "ModelUnavailableError"},
+        {"model": FALLBACK_STT_MODEL, "outcome": "error", "error": "ModelUnavailableError"},
+    ]
+    assert output["costs"] == {"cost_usd": 0.0, "calls": 2, "unpriced_calls": 2}
 
 
-async def test_no_words_then_a_fallback_error_is_an_error_not_silence(tmp_path: Path) -> None:
+async def test_no_words_then_a_fallback_error_is_a_failed_transcription_not_silence(
+    tmp_path: Path,
+) -> None:
     store, media = await stored_video(tmp_path, has_audio=True)
     primary = FakeTranscriber([transcript("")])
     fallback = FakeTranscriber([unavailable_error(FALLBACK_STT_MODEL)])
 
-    with pytest.raises(IncompleteTranscriptionError):
+    result = await speech_to_text(store, primary, fallback).transcribe(media)
+
+    assert result.outcome is SpeechOutcome.FAILED
+    assert result.speech_text is None
+    assert result.error is not None
+    assert FALLBACK_STT_MODEL in result.error
+    assert "ModelUnavailableError" in result.error
+    assert [attempt["outcome"] for attempt in result.to_output()["attempts"]] == ["empty", "error"]
+
+
+async def test_a_silent_transcript_is_a_finished_step_not_a_failure(tmp_path: Path) -> None:
+    store, media = await stored_video(tmp_path, has_audio=True)
+    primary = FakeTranscriber([transcript("")])
+    fallback = FakeTranscriber([transcript("♪ ♪", model=FALLBACK_STT_MODEL)])
+
+    result = await speech_to_text(store, primary, fallback).transcribe(media)
+
+    assert result.outcome is SpeechOutcome.NO_SPEECH
+    assert not result.failed
+    assert result.error is None
+
+
+@pytest.mark.parametrize("credits_on", ["default", "fallback"])
+async def test_out_of_credits_is_raised_by_the_step_never_recorded_as_a_failed_transcription(
+    tmp_path: Path, credits_on: str
+) -> None:
+    store, media = await stored_video(tmp_path, has_audio=True)
+    credits = ModelCreditsError("out of credits", operation="transcribe", model="fake/any")
+    primary = FakeTranscriber(
+        [credits if credits_on == "default" else unavailable_error(PRIMARY_STT_MODEL)]
+    )
+    fallback = FakeTranscriber([credits])
+
+    with pytest.raises(ModelCreditsError):
         await speech_to_text(store, primary, fallback).transcribe(media)
+
+    assert len(fallback.calls) == (0 if credits_on == "default" else 1)
 
 
 async def test_missing_fallback_timestamps_are_unavailable_and_unpriced_calls_counted(

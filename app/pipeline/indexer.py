@@ -15,6 +15,17 @@ later (a model or network error, a busy database) is recorded on the step and
 raised as `RetryLaterError`; the worker tries the job again until its last try,
 which marks the item `failed`.
 
+**Out of credits** (`ModelCreditsError`, HTTP 402) never passes by itself, and
+the next step would fail the same way. It is recorded on the step, the item is
+marked `failed` on the run it happened in, and no retry is asked for (SAV-47).
+
+**A failed transcription doesn't fail the save** (SAV-47). When speech-to-text
+fails for any other reason after its own retries and fallback, the step is
+recorded as `failed`, with its error, and the item is indexed without a
+transcript, as a reel with no speech is. A later run of the same job (after
+another step failed) asks speech-to-text again, because only finished steps
+are skipped.
+
 **"Delete my data" while a job runs.** Every write first locks the user's row,
 as ingestion does, and stops if the user or the item is gone. Media the fetch
 step stored for a user who was deleted meanwhile is erased again.
@@ -42,7 +53,7 @@ from app.adapters.base import CaptureEvent
 from app.db.models import ItemStatus, SavedItem
 from app.ingestion.repository import lock_user
 from app.models.base import ContentPart, Image, Video
-from app.models.errors import ModelError
+from app.models.errors import ModelCreditsError, ModelError
 from app.pipeline.costs import CallCosts
 from app.pipeline.media.storage import MediaNotFoundError, MediaStore
 from app.pipeline.media.tools import MediaToolError
@@ -293,7 +304,8 @@ class ItemIndexer:
             saved_item_id: The item, from the job.
 
         Returns:
-            How the run ended.
+            How the run ended. `FAILED` at once, on any try, when a model
+            answered that the account is out of credits.
 
         Raises:
             RetryLaterError: If the run failed in a way that may pass later,
@@ -317,6 +329,8 @@ class ItemIndexer:
             return IndexOutcome.GONE
         except NothingToIndexError as error:
             return await self._fail(attempt, error)
+        except ModelCreditsError as error:
+            return await self._stop_out_of_credits(attempt, error)
         except RETRYABLE_ERRORS as error:
             if attempt.last_try:
                 return await self._fail(attempt, error)
@@ -451,9 +465,19 @@ class ItemIndexer:
         async with self._locked(run) as (session, item):
             item.transcript = speech.speech_text
             await record_step(
-                session, run.item_id, Step.TRANSCRIBE, RunStatus.DONE, output=speech.to_output()
+                session,
+                run.item_id,
+                Step.TRANSCRIBE,
+                RunStatus.FAILED if speech.failed else RunStatus.DONE,
+                output=speech.to_output(),
+                error=speech.error,
             )
-        if speech.outcome is SpeechOutcome.NO_SPEECH:
+        if speech.failed:
+            logger.warning(
+                "transcription_failed",
+                extra={"saved_item_id": str(run.item_id), "error": speech.error},
+            )
+        elif speech.outcome is SpeechOutcome.NO_SPEECH:
             logger.info("transcript_has_no_speech", extra={"saved_item_id": str(run.item_id)})
         return speech.speech_text
 
@@ -636,6 +660,25 @@ class ItemIndexer:
         stuck-item sweeper marks it `failed` once it is stale.
         """
         logger.warning("saved_item_indexing_failed", extra=attempt.log_details(error))
+        await self._record_within_allowance(attempt, error, ItemStatus.FAILED)
+        return IndexOutcome.FAILED
+
+    async def _stop_out_of_credits(
+        self, attempt: _Attempt, error: ModelCreditsError
+    ) -> IndexOutcome:
+        """Mark the item `failed` at once: credits don't come back by themselves.
+
+        The one error-level line names the step, the operation and the model,
+        never content.
+        """
+        logger.error(
+            "saved_item_indexing_out_of_credits",
+            extra={
+                **attempt.log_details(error),
+                "operation": error.operation,
+                "model": error.model,
+            },
+        )
         await self._record_within_allowance(attempt, error, ItemStatus.FAILED)
         return IndexOutcome.FAILED
 
