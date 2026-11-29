@@ -183,7 +183,9 @@ A run is a result for a pull request only when its second parent is that pull re
 
 A pull request's own CI runs start when it is opened, reopened or pushed to. A pull request opened before CI existed has had none, and its branch has neither the workflows nor CI's test setup. Merging the CI change into `main` does not start runs for it. Both routes below test the pull request's approved head merged into `main`, so its code runs with `main`'s workflows, skip guard and coverage minimum. Neither changes the head. Each is an action on GitHub, so it needs the owner's go-ahead.
 
-**Route 1: close and reopen (preferred).** Reopening sends the `reopened` event, which `ci.yml`, `pr-title.yml` and `mutation.yml` all listen to. The runs show as checks on the pull request, so they count for branch protection. GitHub runs the workflow files of its test merge commit, which are `main`'s once that commit is built on a `main` that has CI. So check the head and `main` first, and the test merge and the runs after every reopen:
+**Route 1: close and reopen (preferred).** Reopening sends the `reopened` event, which `ci.yml`, `pr-title.yml` and `mutation.yml` all listen to. The runs show as checks on the pull request, so they count for branch protection. GitHub runs the workflow files of its test merge commit, which are `main`'s once that commit is built on a `main` that has CI. So check the head and `main` first, and the test merge and the runs after every reopen.
+
+Each cycle takes its own cutoff in UTC after the close succeeds and right **before** the reopen. A run belongs to that reopen only if it was created at or after the cutoff. Taking the time before the reopen means a run that GitHub creates while `gh pr reopen` is still returning is not missed. GitHub's `createdAt` has whole seconds, and the cutoff is written in the same form, so a run created in the cutoff's own second compares equal and counts.
 
 ```bash
 R=muhammederbay10/Savely; N=31; HEAD=b52c7d743f3937dfc33c85ec35abf3805fb9adc2
@@ -191,30 +193,42 @@ R=muhammederbay10/Savely; N=31; HEAD=b52c7d743f3937dfc33c85ec35abf3805fb9adc2
 git ls-remote https://github.com/$R.git refs/heads/main "refs/pull/$N/head"     # refs/pull/N/head = $HEAD
 MAIN=$(git ls-remote https://github.com/$R.git refs/heads/main | cut -f1)
 gh api "repos/$R/contents/.github/workflows/ci.yml?ref=$MAIN" --jq .path
-# Trigger
-gh pr close $N --repo $R && gh pr reopen $N --repo $R
-date -u +%FT%TZ                                                                  # the reopen time
+# Trigger: close, then this cycle's cutoff, then reopen (keep the cutoff for the record)
+gh pr close $N --repo $R &&
+  CUTOFF=$(date -u +%Y-%m-%dT%H:%M:%SZ) &&
+  gh pr reopen $N --repo $R
+echo "$CUTOFF"
 # After: the head is unchanged
 gh pr view $N --repo $R --json headRefOid --jq .headRefOid                       # $HEAD
 # GitHub's test merge is built on that main (repeat until mergeable is true and the parents match)
 gh api repos/$R/pulls/$N --jq '{head: .head.sha, base: .base.sha, mergeable, merge: .merge_commit_sha}'
 gh api repos/$R/commits/<merge_commit_sha> --jq '[.parents[].sha]'              # [$MAIN, $HEAD]
-# The runs for the head, with their event, start time and links
+# The runs of this reopen: event pull_request, head $HEAD, created at or after the cutoff
 gh run list --repo $R --event pull_request --commit $HEAD \
-  --json databaseId,workflowName,event,headSha,status,conclusion,createdAt,url
+  --json databaseId,workflowName,event,headSha,status,conclusion,createdAt,url \
+  --jq "[.[] | select(.event == \"pull_request\" and .headSha == \"$HEAD\" and .createdAt >= \"$CUTOFF\")]"
 # What each job tested: the parents must be $MAIN (or a later main) and $HEAD
 gh run view <run id> --repo $R --log | grep -A 10 "### Revision under test"
 ```
 
-A run belongs to the reopen only if its event is `pull_request`, its `headSha` is `$HEAD` and it was created after the reopen time. Expect one for each of the three workflows.
+Expect one matching run for each of the three workflows (`workflowName`: `CI`, `PR title`, `Mutation testing`).
 
 **If the reopen started no run.** This happened on GitHub on 29 November 2026, as Muhammed reported in SAV-53: the first close and reopen of #29, #30 and #31 after CI was merged started no runs. GitHub rebuilt each test merge on the new `main` only during that reopen (`base.sha` moved from `2b3e84c` to `1c9d735`), and waiting three minutes while the pull request was closed did not rebuild it. A second close and reopen started all the runs. That is one observation of GitHub's timing, not a rule that every pull request needs two cycles, and no local test can reproduce it. So decide from what the checks above show:
 
 1. The head is `$HEAD`, the merge's parents are `[$MAIN, $HEAD]` (or a later `main`), and a matching run started for each workflow: done.
-2. The head and the parents are right, but no matching run started a few minutes after the reopen: close and reopen **once** more, then run every "After" check again. The second reopen is another action on GitHub, so it needs the owner's go-ahead too.
-3. Still no matching run, or the head is not `$HEAD`, or the parents are wrong: stop and report the pull request, its head, the merge and its parents, and the empty run list to the owner. Don't close and reopen again. Route 2 tests the same head without a pull-request event.
+2. The head and the parents are right, but no matching run started a few minutes after the reopen: run **one** more cycle. It is another action on GitHub, so it needs the owner's go-ahead too. It takes a fresh cutoff before its reopen, and every "After" check then runs again against that new cutoff:
 
-For each pull request, record the head, the merge commit and its parents, the `main` its CI files came from (the revision table's "CI configuration from" row) and the run links.
+   ```bash
+   gh pr close $N --repo $R &&
+     CUTOFF=$(date -u +%Y-%m-%dT%H:%M:%SZ) &&
+     gh pr reopen $N --repo $R
+   echo "$CUTOFF"
+   # then every "After" check above again: head, mergeable and parents, runs, revision tables
+   ```
+
+3. Still no matching run after the second cycle, or the head is not `$HEAD`, or the parents are wrong: stop and report the pull request, its head, the merge and its parents, each cycle's cutoff, and the empty run list to the owner. Don't close and reopen again. Route 2 tests the same head without a pull-request event.
+
+For each pull request, record the head, each cycle's cutoff, the merge commit and its parents, the `main` its CI files came from (the revision table's "CI configuration from" row) and the run links.
 
 If `mergeable` is `false`, the head conflicts with `main`. It then can't be tested without a new head.
 
