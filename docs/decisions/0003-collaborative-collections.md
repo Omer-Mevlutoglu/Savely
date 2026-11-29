@@ -96,7 +96,7 @@ The probe is `scripts/spikes/collection_caption_probe.py` (how to run it: `scrip
 |---|---|---|---|
 | W1 | none: compares the webhook files | Is the MP4 link's `asset_id` the reel's media id? For photos it equals `ig_post_media_id` (record 0002) | Not documented; likely yes |
 | M1 | `/{bot_ig_id}/conversations?platform=instagram&user_id={sender_igsid}&fields=id,updated_time` | find the chat | 200 |
-| M2 | `/{conversation_id}?fields=messages.limit(20){id,created_time,is_unsupported,attachments{…},shares{…}}` | find the save's **Graph** message id (the webhook `mid` is encoded differently, 0013 point 4) | 200; the save `is_unsupported: true` with no shares |
+| M2 | `/{conversation_id}?fields=messages.limit(20){id,created_time,from,is_unsupported,attachments{…},shares{…}}` | find the save's **Graph** message id (the webhook `mid` is encoded differently, 0013 point 4). Evidence is read only from the attributed message (row `M2m`), never from the whole chat | 200; the save `is_unsupported: true` with no shares |
 | M3 | `/{graph_message_id}?fields=id,created_time,is_unsupported,message,attachments{…},shares{…},story` on v27.0 and v21.0 | message by its Graph id: never tried | the same as M2, or at most a video URL ("only the image or video URL for a share") |
 | M4, M5 | `/{graph_message_id}/attachments`, `/{graph_message_id}/shares` on v27.0 | the message's edges | empty or a video URL; no caption |
 | G1 | `/{asset_id}?fields=id` on v27.0 and v21.0 | can the token read the media object at all? | C1: 400, 100/33 as in 0013; C3: 200 |
@@ -104,6 +104,8 @@ The probe is `scripts/spikes/collection_caption_probe.py` (how to run it: `scrip
 | optional | the same steps with `--host instagram` | Instagram Login, with a new Instagram-Login token | Needs Muhammed's approval for a new token; same documented share limitation |
 
 Not in the probe, with reasons: **oEmbed** (no caption field, needs the reel URL that collection saves don't carry, and its terms allow embedding only); **Business Discovery** (needs the creator's username, which the save doesn't carry, plus scopes the token lacks); **the reel's page** (scraping, `AGENTS.md` §6); **the webhook `mid` lookup** (already 500 three times).
+
+**Attribution.** A collection sample is tied to a Graph message only when exactly one message from the tester (`from.id` = the webhook's `sender.id`) was created within 10 s of its webhook, and that message is within 10 s of no other recording, the Send share included. The bot's own messages never count. Otherwise M3–M5 are skipped and the sample is reported as **inconclusive**, not as "no caption". This keeps the Send share's caption from being counted as the collection save's, so the recordings are made at least 30 s apart.
 
 The answer is decided like this: **possible** if any step returns the S1 caption for C1; **possible with conditions** if only C3 (media the bot can read) or only a token or permission we don't have yet returns it; **not possible in the tested setup** otherwise. The last answer is scoped to this app, token, permissions and versions; it does not show that every official route is impossible.
 

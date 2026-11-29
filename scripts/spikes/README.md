@@ -100,13 +100,13 @@ The script uses only the standard library, so it needs Python 3.12 but no virtua
 
 ### 1. Record the samples (Muhammed, about 10 minutes)
 
-Run a signature-checking recorder behind ngrok as in record 0002 ("How to record again"). Keep raw bodies in a private folder such as `~/savedagent-probe/` (not in a repo). Then, from the tester account, without other messages in between:
+Run a signature-checking recorder behind ngrok as in record 0002 ("How to record again"). Keep raw bodies in a private folder such as `~/savedagent-probe/` (not in a repo). Then, from the tester account, with no other messages in between and **at least 30 seconds between the three steps** (a clock helps):
 
 1. **C1:** save a third-party reel **that has a caption** into the collection shared with the bot. Save the webhook body as `c1.json`.
 2. **S1:** send **the same reel** to the bot with the Send button. Save it as `s1.json`. Its caption is the reference the probe looks for; it is never printed.
 3. **C3 (optional):** save a reel **published by the bot account, with a caption**, into the collection. Save it as `c3.json`. Skip it if the bot has no such reel.
 
-Run the probe within a few minutes: only the 20 newest messages of a chat can be read.
+Why the gap: the probe attributes a webhook to a Graph message only when exactly one message from the tester was created within 10 seconds of it, and that message is within 10 seconds of no other recording. Recordings closer than 30 seconds make the message steps (M3–M5) **inconclusive**, and the dry run warns about it ("Record again"). Why not wait longer: only the 20 newest messages of a chat can be read. Three recordings 30–60 seconds apart, with no other messages, stay far inside that limit; run the probe within a few minutes of the last one.
 
 ### 2. Dry run (no token, nothing sent)
 
@@ -125,7 +125,7 @@ uv run --no-project --python 3.12 python -I collection_caption_probe.py --collec
     --own-collection-webhook c3.json --live
 ```
 
-Paste the bot's token from **API setup with Unified login → Generate access tokens** at the hidden prompt. It is sent only in the `Authorization` header, never stored, and never printed.
+Paste the bot's token from **API setup with Unified login → Generate access tokens** at the hidden prompt. It is sent only in the `Authorization` header, never stored, and never printed. Redirects are never followed (a 3xx is reported as "redirect not followed"), so the token can't be carried to another host or over plain HTTP. If the terminal can't hide what you type, the probe stops before reading anything; run it in an interactive terminal such as Terminal.app.
 
 - `--host instagram` repeats the run on `graph.instagram.com`. It needs a token from Business Login for Instagram; the existing Unified-login token is rejected there (record 0013, B0). Getting a new token needs Muhammed's approval.
 - `--versions v27.0,v21.0` is the default.
@@ -133,6 +133,6 @@ Paste the bot's token from **API setup with Unified login → Generate access to
 
 ### 4. Post the results
 
-The output is a Markdown table that holds only steps, request templates, statuses, error codes, field names, string lengths, whether a `caption` field came back, and where the S1 caption was found, if anywhere. Check it once for anything private, then post it on SAV-43 with the date, the host and versions, and which samples were used. Then delete `c1.json`, `s1.json`, `c3.json` and any raw folder.
+The output is a Markdown table that holds only steps, request templates, statuses, error codes, field names, string lengths, whether a `caption` field came back, and where the S1 caption was found, if anywhere. M2 lists the whole chat, the Send share included, so it is never searched as a whole: its evidence is the `M2m` row, built from the attributed collection message only. The notes under the table say for each sample whether it was attributed or why it is inconclusive. Check it once for anything private, then post it on SAV-43 with the date, the host and versions, and which samples were used. Then delete `c1.json`, `s1.json`, `c3.json` and any raw folder.
 
 Tests: `tests/spikes/test_collection_caption_probe.py` uses the anonymized fixtures and a fake Graph API, so `pytest` stays offline.

@@ -32,9 +32,11 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
+import warnings
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from itertools import combinations
 from pathlib import Path
 
 GRAPH_HOSTS = {
@@ -47,11 +49,17 @@ DEFAULT_VERSIONS = ("v27.0", "v21.0")
 VERSION_PATTERN = re.compile(r"^v\d+\.\d+$")
 MAX_REQUESTS = 30
 REQUEST_TIMEOUT_SECONDS = 20.0
+HTTP_REDIRECT_MIN = 300
+HTTP_REDIRECT_MAX = 399
 # The Graph API keeps only the 20 most recent messages of a conversation readable.
 CONVERSATION_MESSAGE_LIMIT = 20
 # A webhook's `timestamp` and the Graph message's `created_time` were seconds apart in
 # record 0002 (1.4-2.9 s between event and delivery).
 MATCH_TOLERANCE_SECONDS = 10.0
+# Two webhooks closer than twice the tolerance share candidate messages, so neither can be
+# attributed. 30 s leaves room for delivery delays; three samples 30 s apart still stay far
+# inside the 20-newest-messages limit.
+MIN_SAMPLE_GAP_SECONDS = 30.0
 MAX_STRING_PATHS = 12
 GRAPH_TIME_FORMAT = "%Y-%m-%dT%H:%M:%S%z"
 # Keys whose values are ids, times or paging links: their lengths say nothing about a caption.
@@ -63,10 +71,11 @@ SHARE_FIELDS = "shares{id,name,description,type,url,template}"
 MESSAGE_FIELDS = f"id,created_time,is_unsupported,message,{ATTACHMENT_FIELDS},{SHARE_FIELDS},story"
 CONVERSATION_FIELDS = (
     f"messages.limit({CONVERSATION_MESSAGE_LIMIT})"
-    f"{{id,created_time,is_unsupported,{ATTACHMENT_FIELDS},{SHARE_FIELDS}}}"
+    f"{{id,created_time,from,is_unsupported,{ATTACHMENT_FIELDS},{SHARE_FIELDS}}}"
 )
 MEDIA_FIELDS = "id,caption,media_type,media_product_type,permalink,shortcode,username,timestamp"
 
+TOKEN_PROMPT = "Access token (input hidden): "
 DESCRIPTION = "Probe official Graph API routes for a collection-saved reel's caption (SAV-43)."
 COLLECTION = "collection"
 OWN_COLLECTION = "own_collection"
@@ -161,6 +170,21 @@ class ResultRow:
     strings: str
     caption: str
     reference: str
+
+
+@dataclass(frozen=True)
+class Attribution:
+    """Which Graph message, if any, is unambiguously a collection sample's save.
+
+    Attributes:
+        message_id: The attributed Graph message id; `None` when inconclusive.
+        message: The attributed message from step M2; `None` when inconclusive.
+        note: Why, for the report. Holds no ids or text.
+    """
+
+    message_id: str | None
+    message: Mapping[str, JsonValue] | None
+    note: str
 
 
 Fetcher = Callable[[str, Mapping[str, str], str], HttpResponse]
@@ -272,7 +296,20 @@ def describe_webhooks(samples: Sequence[Sample]) -> list[str]:
             f"W1: the collection save's `asset_id` equals the Send share's `reel_video_id`: "
             f"{'yes' if same else 'no'}"
         )
-    return lines
+    return lines + _gap_warnings(samples)
+
+
+def _gap_warnings(samples: Sequence[Sample]) -> list[str]:
+    warnings_found = []
+    for first, second in combinations(samples, 2):
+        gap = abs(first.timestamp_ms - second.timestamp_ms) / 1000
+        if gap < MIN_SAMPLE_GAP_SECONDS:
+            warnings_found.append(
+                f"W1: the {first.label} and {second.label} webhooks are {gap:.0f} s apart, under "
+                f"{MIN_SAMPLE_GAP_SECONDS:.0f} s: their messages can't be told apart, so M3-M5 "
+                "will be inconclusive. Record again with the samples further apart."
+            )
+    return ["", *warnings_found] if warnings_found else []
 
 
 def _find(samples: Sequence[Sample], label: str) -> Sample | None:
@@ -392,28 +429,72 @@ def plan_requests(samples: Sequence[Sample], versions: Sequence[str]) -> list[Pl
     return plan
 
 
-def match_message(messages: Sequence[JsonValue], timestamp_ms: int) -> tuple[str, float] | None:
-    """Find the Graph message created closest to the webhook's time.
+def attribute_messages(
+    messages: Sequence[JsonValue], samples: Sequence[Sample], controls: Sequence[Sample]
+) -> dict[str, Attribution]:
+    """Attribute each collection sample to one Graph message from step M2, or to none.
+
+    A sample is attributed only when exactly one message sent by the tester was created within
+    `MATCH_TOLERANCE_SECONDS` of its webhook, and that message is not also within the window of
+    another sample or of a control (the Send share). The bot's own messages and messages
+    without a sender never count. Anything else is inconclusive: a wrong attribution would
+    report the Send share's caption as the collection save's.
 
     Args:
         messages: `messages.data` from step M2.
-        timestamp_ms: The webhook's `timestamp`.
+        samples: The collection samples.
+        controls: Samples whose messages must never be attributed (the Send share).
 
     Returns:
-        The message id and the gap in seconds, or `None` when none is within
-        `MATCH_TOLERANCE_SECONDS`.
+        One attribution per sample label.
     """
-    best: tuple[str, float] | None = None
+    anchors = [*samples, *controls]
+    return {
+        sample.label: _attribute(messages, sample, [a for a in anchors if a is not sample])
+        for sample in samples
+    }
+
+
+def _attribute(
+    messages: Sequence[JsonValue], sample: Sample, others: Sequence[Sample]
+) -> Attribution:
+    window = f"{MATCH_TOLERANCE_SECONDS:.0f} s"
+    candidates = _candidates(messages, sample)
+    if not candidates:
+        return Attribution(None, None, f"inconclusive: no inbound message within {window}")
+    if len(candidates) > 1:
+        return Attribution(
+            None, None, f"inconclusive: {len(candidates)} inbound messages within {window}"
+        )
+    message, gap = candidates[0]
+    shared = [other.label for other in others if _candidates([message], other)]
+    if shared:
+        return Attribution(
+            None,
+            None,
+            f"inconclusive: the only candidate is also within {window} of the "
+            f"{', '.join(shared)} webhook",
+        )
+    return Attribution(str(message["id"]), message, f"attributed ({gap:.1f} s from the webhook)")
+
+
+def _candidates(
+    messages: Sequence[JsonValue], sample: Sample
+) -> list[tuple[Mapping[str, JsonValue], float]]:
+    found: list[tuple[Mapping[str, JsonValue], float]] = []
     for message in messages:
-        if not isinstance(message, dict):
+        if not isinstance(message, dict) or not isinstance(message.get("id"), str):
+            continue
+        sender = message.get("from")
+        if not isinstance(sender, dict) or sender.get("id") != sample.sender_id:
             continue
         created = _parse_graph_time(message.get("created_time"))
-        if created is None or not isinstance(message.get("id"), str):
+        if created is None:
             continue
-        gap = abs(created.timestamp() - timestamp_ms / 1000)
-        if gap <= MATCH_TOLERANCE_SECONDS and (best is None or gap < best[1]):
-            best = (str(message["id"]), gap)
-    return best
+        gap = abs(created.timestamp() - sample.timestamp_ms / 1000)
+        if gap <= MATCH_TOLERANCE_SECONDS:
+            found.append((message, gap))
+    return found
 
 
 def _parse_graph_time(value: JsonValue) -> datetime | None:
@@ -447,7 +528,7 @@ def summarize(
         version=request.version,
         request=f"`{request.template}`",
         status=str(response.status) if response.status is not None else f"none ({response.error})",
-        error=_error_code(top),
+        error=_error_code(top, response.status),
         fields=", ".join(sorted(key for key in top if key != "error")) or "-",
         strings=_string_lengths(body),
         caption=f"yes ({len(caption)} chars)" if isinstance(caption, str) else "no",
@@ -455,7 +536,9 @@ def summarize(
     )
 
 
-def _error_code(body: Mapping[str, JsonValue]) -> str:
+def _error_code(body: Mapping[str, JsonValue], status: int | None) -> str:
+    if status is not None and HTTP_REDIRECT_MIN <= status <= HTTP_REDIRECT_MAX:
+        return "redirect not followed"
     error = body.get("error")
     if not isinstance(error, dict):
         return "-"
@@ -534,28 +617,54 @@ def format_table(rows: Sequence[ResultRow]) -> list[str]:
     return lines
 
 
-def urllib_fetch(url: str, params: Mapping[str, str], token: str) -> HttpResponse:
-    """Send one `GET` with the token in the `Authorization` header, never in the URL.
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Never follows a redirect.
+
+    urllib would copy the `Authorization` header to the new URL, even on another host or over
+    plain HTTP, and the extra request would escape the cap.
+    """
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: object,
+        code: int,
+        msg: str,
+        headers: object,
+        newurl: str,
+    ) -> None:
+        """Refuse the redirect, so urllib raises it as an `HTTPError` with the 3xx status."""
+        return None
+
+
+def make_urllib_fetch(*handlers: urllib.request.BaseHandler) -> Fetcher:
+    """Build the transport: one `GET`, the token only in the header, redirects not followed.
 
     Args:
-        url: The full URL without a query.
-        params: Query parameters.
-        token: The access token.
+        handlers: Extra urllib handlers; tests pass a fake network here.
 
     Returns:
-        The status and JSON body, also for error statuses.
+        A fetcher that sends exactly one request per call.
     """
-    query = urllib.parse.urlencode(params)
-    request = urllib.request.Request(
-        f"{url}?{query}" if query else url, headers={"Authorization": f"Bearer {token}"}
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
-            return HttpResponse(response.status, _json_or_none(response.read()))
-    except urllib.error.HTTPError as error:
-        return HttpResponse(error.code, _json_or_none(error.read()))
-    except (urllib.error.URLError, TimeoutError) as error:
-        return HttpResponse(None, None, type(error).__name__)
+    opener = urllib.request.build_opener(_NoRedirectHandler(), *handlers)
+
+    def fetch(url: str, params: Mapping[str, str], token: str) -> HttpResponse:
+        query = urllib.parse.urlencode(params)
+        request = urllib.request.Request(
+            f"{url}?{query}" if query else url, headers={"Authorization": f"Bearer {token}"}
+        )
+        try:
+            with opener.open(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
+                return HttpResponse(response.status, _json_or_none(response.read()))
+        except urllib.error.HTTPError as error:
+            return HttpResponse(error.code, _json_or_none(error.read()))
+        except (urllib.error.URLError, TimeoutError) as error:
+            return HttpResponse(None, None, type(error).__name__)
+
+    return fetch
+
+
+urllib_fetch = make_urllib_fetch()
 
 
 def _json_or_none(raw: bytes) -> JsonValue:
@@ -594,8 +703,17 @@ class LiveRun:
         self.sent = 0
         self.rows: list[ResultRow] = []
 
-    def send(self, request: PlannedRequest) -> HttpResponse:
+    def send(self, request: PlannedRequest, scan: bool = True) -> HttpResponse:
         """Send one request and record its row.
+
+        Args:
+            request: The request.
+            scan: Look for string fields and the Send caption in the answer. M2 passes `False`:
+                it holds the whole conversation, the Send share included, so its evidence is
+                taken only from the attributed messages (see `add_attributed_row`).
+
+        Returns:
+            The response.
 
         Raises:
             ProbeError: If the request would go over `MAX_REQUESTS`.
@@ -605,9 +723,19 @@ class LiveRun:
         self.sent += 1
         url = f"{self._base_url}/{request.version}{request.path}"
         response = self._fetch(url, request.params, self._token)
-        self.rows.append(summarize(request, response, self._reference))
+        row = summarize(request, response, self._reference if scan else None)
+        if not scan:
+            row = replace(row, strings="not scanned (whole conversation)", reference="see M2m")
+        self.rows.append(row)
         self._keep_raw(request, response)
         return response
+
+    def add_attributed_row(
+        self, label: str, version: str, status: int | None, message: Mapping[str, JsonValue]
+    ) -> None:
+        """Record step M2m: M2's evidence for one attributed message. Sends nothing."""
+        request = PlannedRequest("M2m", label, version, "M2, attributed message only", "", {})
+        self.rows.append(summarize(request, HttpResponse(status, dict(message)), self._reference))
 
     def _keep_raw(self, request: PlannedRequest, response: HttpResponse) -> None:
         if self._raw_dir is None:
@@ -618,39 +746,40 @@ class LiveRun:
         (self._raw_dir / name).write_text(text.replace(self._token, "<redacted>"), "utf-8")
 
 
-def run_live(samples: Sequence[Sample], versions: Sequence[str], run: LiveRun) -> list[str]:
-    """Run M1-M2 once, then M3-M5 and G1-G2 for each collection sample.
+def run_live(
+    samples: Sequence[Sample], controls: Sequence[Sample], versions: Sequence[str], run: LiveRun
+) -> list[str]:
+    """Run M1-M2 once, then M3-M5 (attributed samples only) and G1-G2 for each sample.
 
     Args:
         samples: The collection samples.
+        controls: The Send share, whose message must never be attributed.
         versions: Graph API versions, newest first.
         run: The live run that sends the requests.
 
     Returns:
-        Notes about message matching, for the report.
+        Notes about message attribution, for the report.
     """
     first = samples[0]
     notes: list[str] = []
     m1 = conversation_requests(first.bot_id, first.sender_id, versions[0])[0]
     conversation_id = _first_id(run.send(m1).body)
-    messages: list[JsonValue] = []
+    attributions: dict[str, Attribution] = {}
     if conversation_id is None:
         notes.append("M1 returned no conversation, so M2-M5 were skipped.")
     else:
-        m2 = run.send(conversation_messages_request(conversation_id, versions[0]))
-        messages = _conversation_messages(m2.body)
+        m2 = run.send(conversation_messages_request(conversation_id, versions[0]), scan=False)
+        attributions = attribute_messages(_conversation_messages(m2.body), samples, controls)
+        for label, attribution in attributions.items():
+            if attribution.message is not None:
+                run.add_attributed_row(label, versions[0], m2.status, attribution.message)
     for sample in samples:
-        match = match_message(messages, sample.timestamp_ms)
-        if match is None:
-            notes.append(
-                f"{sample.label}: no message in M2 within "
-                f"{MATCH_TOLERANCE_SECONDS:.0f} s of the webhook, so M3-M5 were skipped."
-            )
-        else:
-            notes.append(
-                f"{sample.label}: matched a Graph message {match[1]:.1f} s from the webhook."
-            )
-        for request in sample_requests(sample, match[0] if match else None, versions):
+        found = attributions.get(sample.label)
+        if found is not None:
+            skipped = "" if found.message_id else "; M3-M5 skipped"
+            notes.append(f"{sample.label}: {found.note}{skipped}.")
+        message_id = found.message_id if found else None
+        for request in sample_requests(sample, message_id, versions):
             run.send(request)
     return notes
 
@@ -682,6 +811,11 @@ def check_outside_git_trees(path: Path, what: str) -> None:
     resolved = path.expanduser().resolve()
     if any((folder / ".git").exists() for folder in (resolved, *resolved.parents)):
         raise ProbeError(f"the {what} must be outside every Git repository and worktree")
+
+
+def _check_one_chat(samples: Sequence[Sample]) -> None:
+    if len({(sample.bot_id, sample.sender_id) for sample in samples}) > 1:
+        raise ProbeError("all webhooks must come from the same tester's chat with the bot")
 
 
 def parse_versions(text: str) -> tuple[str, ...]:
@@ -766,6 +900,7 @@ def _run(
     if args.raw_dir is not None:
         check_outside_git_trees(args.raw_dir, "raw folder")
     samples = [read_sample(path, label) for label, path in inputs if path is not None]
+    _check_one_chat(samples)
     collection_samples = [sample for sample in samples if sample.label != SEND]
     send = _find(samples, SEND)
     plan = plan_requests(collection_samples, versions)
@@ -779,15 +914,13 @@ def _run(
             "",
             *format_table([_planned_row(request) for request in plan]),
         ]
-    token = ask_token("Access token (input hidden): ").strip()
-    if not token:
-        raise ProbeError("no token entered")
+    token = read_token(ask_token)
     if args.raw_dir is not None:
         args.raw_dir.mkdir(parents=True, exist_ok=True)
     run = LiveRun(
         GRAPH_HOSTS[args.host], token, fetch, send.caption if send else None, args.raw_dir
     )
-    notes = run_live(collection_samples, versions, run)
+    notes = run_live(collection_samples, [send] if send else [], versions, run)
     return [
         *report,
         f"## Results ({run.sent} requests to {args.host})",
@@ -796,6 +929,38 @@ def _run(
         "",
         *[f"- {note}" for note in notes],
     ]
+
+
+def read_token(ask_token: Callable[[str], str]) -> str:
+    """Ask for the token at a hidden prompt, and refuse to read it where input would echo.
+
+    `getpass` falls back to echoed standard input with only a `GetPassWarning` when it can't
+    switch the terminal's echo off. The warning is raised as an error here, and it comes before
+    the fallback reads anything.
+
+    Args:
+        ask_token: The prompt function, `getpass.getpass` outside tests.
+
+    Returns:
+        The token, stripped.
+
+    Raises:
+        ProbeError: If input can't be hidden, or nothing was entered.
+    """
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        try:
+            token = ask_token(TOKEN_PROMPT).strip()
+        except getpass.GetPassWarning:
+            raise ProbeError(
+                "hidden input is not available in this terminal, so no token was read and "
+                "nothing was sent. Run the probe in an interactive terminal."
+            ) from None
+        except EOFError:
+            raise ProbeError("no token entered") from None
+    if not token:
+        raise ProbeError("no token entered")
+    return token
 
 
 def _planned_row(request: PlannedRequest) -> ResultRow:
