@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts.ci.mutate_changed_files import Verdict, decide, main, unprocessed_files
+from scripts.ci.mutate_changed_files import MutmutRun, Verdict, decide, main, unprocessed_files
 
 STUDY = "app/types/study.py"
 REGISTRY = "app/types/registry.py"
@@ -147,9 +147,28 @@ def test_a_failure_with_mutants_to_test_fails_the_step(
     )
 
     assert exit_code == 1
-    assert "::error title=Mutation testing::mutmut failed with exit code 1 with 2 mutants" in (
+    assert "::error title=Mutation testing::mutmut failed with exit code 1 before it selected" in (
         capsys.readouterr().out
     )
+
+
+def test_a_test_failing_before_selection_fails_the_step_even_without_mutants(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Seen with real mutmut: a flaky test failed its first full run, before selection.
+    exit_code = step(
+        project,
+        monkeypatch,
+        [STUDY],
+        STUDY_PATTERNS,
+        inventory=[STUDY, REGISTRY],
+        run_exit=1,
+        stderr="failed to collect stats. runner returned 1",
+        results=REGISTRY_RESULTS,
+    )
+
+    assert exit_code == 1
+    assert "before it selected the mutants to test" in capsys.readouterr().out
 
 
 def test_a_failure_before_the_changed_files_were_processed_fails_the_step(
@@ -221,25 +240,27 @@ def test_only_changed_files_that_are_mutated_need_an_inventory(tmp_path: Path) -
 
 
 @pytest.mark.parametrize(
-    ("status", "selected", "unprocessed", "verdict", "exit_code"),
+    ("status", "empty", "selected", "unprocessed", "verdict", "exit_code"),
     [
-        (0, 0, [], Verdict.COMPLETED, 0),
-        (None, 5, [], Verdict.TIME_LIMIT, 0),
-        (1, 0, [], Verdict.NO_MUTANTS, 0),
-        (1, 4, [], Verdict.FAILED, 1),
-        (1, 0, [STUDY], Verdict.FAILED, 1),
-        (1, None, [], Verdict.FAILED, 1),
-        (2, 0, [], Verdict.FAILED, 2),
-        (-9, 0, [], Verdict.FAILED, -9),
+        (0, False, 0, [], Verdict.COMPLETED, 0),
+        (None, False, 5, [], Verdict.TIME_LIMIT, 0),
+        (1, True, 0, [], Verdict.NO_MUTANTS, 0),
+        (1, False, 0, [], Verdict.FAILED, 1),
+        (1, True, 4, [], Verdict.FAILED, 1),
+        (1, True, 0, [STUDY], Verdict.FAILED, 1),
+        (1, True, None, [], Verdict.FAILED, 1),
+        (2, True, 0, [], Verdict.FAILED, 2),
+        (-9, True, 0, [], Verdict.FAILED, -9),
     ],
 )
-def test_the_verdict_follows_the_exit_code_and_the_inventory(
+def test_the_verdict_needs_the_message_the_exit_code_and_the_inventory(
     status: int | None,
+    empty: bool,
     selected: int | None,
     unprocessed: list[str],
     verdict: Verdict,
     exit_code: int,
 ) -> None:
-    outcome = decide(status, selected, unprocessed)
+    outcome = decide(MutmutRun(status, empty), selected, unprocessed)
 
     assert (outcome.verdict, outcome.exit_code) == (verdict, exit_code)
