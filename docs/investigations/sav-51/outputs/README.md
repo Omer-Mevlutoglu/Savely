@@ -59,3 +59,25 @@ All round-1 runs tested worktree head `866ee04` with the round-1 files present. 
 | `round-1/patched-mutant-no-kill.log` | 16:50:27 | revised patch against the `no-kill` mutant | 3 failed; 2 passed |
 | `round-1/full-attempt-1-invalid-password-mismatch.log` | 16:55:24 | full suite | **Invalid run:** 1 failed, 1456 passed, 48 skipped, **442 errors**, all `password authentication failed`. The recipe's dummy password differed from the one this Compose volume was created with. **Excerpt only:** the complete output was 6.9 MB of the same error; the first 60 and last 25 lines are kept. |
 | `round-1/full-attempt-2.log` | 17:06:14 | full suite, recipe password fixed, no other runner at start or end | **2 failed**, 1897 passed, 48 skipped (100.8 s): `tests/db/test_db_schema.py::test_items_are_ranked_by_embedding_similarity` (HNSW, SAV-52), and `tests/pipeline/media/test_media.py::test_a_run_cancelled_by_its_deadline_leaves_no_live_tool[terminates]` with `TimeoutError: the tool never recorded its pid`. That is a natural, undelayed occurrence of the start-up dependence the revised proposal removes. |
+
+## Round 2 (recipe output-folder check, new evidence)
+
+This is a bounded check that `reproduce.sh` creates its output folder before the harness collects anything. It is harness only: no pytest ran.
+
+| | |
+|---|---|
+| Tested SHA | `c4bed7ce289e163942664789b58f0ca070cbde79` |
+| Where | A fresh detached worktree, `SavedAgents-worktrees/sav-51-recipe-check`, with no `.venv` and no `outputs/latest`, removed afterwards |
+| Compose | Its own project, `savedagent-sav-51-recipe-check`, on 45511/46511, removed with its volume afterwards |
+| When | 29 Nov, 17:33:11–17:33:22 UTC |
+| Occupancy | No host or container pytest/mutmut runner at 17:33:01 |
+
+The exact commands, outputs and exit statuses are in `round-2/transcript.txt` (`<worktrees>` replaces the local path):
+
+| Command | Exit | Saved |
+|---|---|---|
+| `reproduce.sh setup` | 0 | — |
+| `reproduce.sh harness paused 0.45 1` (default folder `outputs/latest/`, absent before) | 0 | `round-2/default-latest/harness-paused-0.45-x1.{jsonl,json}` |
+| `SAV51_OUT=docs/investigations/sav-51/outputs/override-check reproduce.sh harness paused 0.45 1` (absent before) | 0 | `round-2/override-check/harness-paused-0.45-x1.{jsonl,json}` |
+
+Both one-run experiments recorded `MediaToolError: slow_tool took longer than 0.3 s`, return code −15, no SIGKILL, and the child reaped and gone. That is the same outcome as round 0's `paused` mode.

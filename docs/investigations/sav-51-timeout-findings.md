@@ -99,6 +99,19 @@ The 15:29 batch's detail files were overwritten when the harness was extended; i
 
 A first injection that ran `sleep` before `trap` was dropped. Bash 3.2 did not die on SIGTERM until its foreground `sleep` ended (elapsed ≈ 0.6 s), which is not what a descheduled shell does.
 
+### Cross-ticket observation: SAV-49 full rerun (added in round 2)
+
+This was reported by the Developer on SAV-51, in comment `01a2285b-509d-71cf-ab25-1cb82d19a559`. It is not re-run or independently verified here.
+
+- **Code and command:** SAV-49's full offline rerun at `b52c7d743f3937dfc33c85ec35abf3805fb9adc2` (no change to `app/pipeline/media/` or `tests/pipeline/media/`), `pytest -p no:cacheprovider -rA --durations=25`, 29 Nov 17:27:22–17:29:03 UTC.
+- **Load:** 5.39 / 5.98 / 5.37 before the run.
+- **Result:** 1954 passed, 57 skipped, **2 failed**. Both failures are in `tests/pipeline/media/test_media.py`:
+  - the investigated test, with `MediaToolError: slow_tool took longer than 0.3 s` at `tools.py:289`;
+  - `test_a_run_cancelled_by_its_deadline_leaves_no_live_tool[terminates]`, with `TimeoutError: the tool never recorded its pid` at `test_media.py:196`. `[needs-kill]` passed.
+- **After the run:** no `slow_tool` process was left.
+
+These are the same two signatures this report explains (§1 and "The same start-up dependence in sibling tests"). They are kept as observations: the run had no timeline instrumentation, so it doesn't show which child was late, and it doesn't establish load as the explanation.
+
 ### Base vs SAV-50
 
 All the code this test runs is byte-identical at base `2b3e84c` and SAV-50's `ee469d9`. The failure mechanism is a timing race between the child's start and a fixed 0.3 s timeout, and the branch does not touch it. Results from the same test under comparable conditions, run alternately in the same session with the same Compose services and no other test process at the start of any run:
@@ -303,7 +316,7 @@ None of these is a real credential. Before every pytest run, the recipe refuses 
 From the worktree root:
 
 ```sh
-docs/investigations/sav-51/reproduce.sh setup               # venv + this project's db and redis
+docs/investigations/sav-51/reproduce.sh setup               # venv + this project's db and redis (round 2: verified from a fresh worktree)
 docs/investigations/sav-51/reproduce.sh harness test 0 100   # timeline harness, unchanged scenario
 docs/investigations/sav-51/reproduce.sh harness paused 0.45 20
 docs/investigations/sav-51/reproduce.sh harness inherited 1.5 10
@@ -329,6 +342,12 @@ None of them edits a file.
 **Round 0 differed:** it ran the same commands by hand, with an untracked environment file holding the same kind of dummy values, Postgres password `sav51-local`, and the median probe loaded from outside the repository. The recipe keeps that password, because Postgres keeps the one a volume was created with. Round 1's first full run used a different dummy password against the existing volume and errored (below).
 
 The SAV-50 comparison in round 0 ran in a detached worktree, `SavedAgents-worktrees/sav-51-compare-ee469d9`, with its own venv and the same Compose services; it was removed afterwards. To repeat it, check out `ee469d9` in a detached worktree and run the `media`, `deadline` and `speed` steps there with this script copied in.
+
+## Test-slot record (round 2)
+
+- Jarvis granted the bounded recipe check after SAV-49 released its rerun.
+- At 17:33:01 UTC no host or container pytest/mutmut runner was active.
+- The check ran 17:33:11–17:33:22 in a fresh scratch worktree with its own Compose project (see `outputs/README.md`, round 2). Both were removed by 17:33:34, and SAV-51 released the slot then.
 
 ## Test-slot record (round 1)
 
