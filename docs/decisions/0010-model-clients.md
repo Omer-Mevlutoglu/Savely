@@ -51,7 +51,7 @@ Every model call goes through OpenRouter with one key, and every model sits behi
 3. CoreWeave's Serverless Inference model list includes DeepSeek V4.1 Flash.
 4. OpenRouter's endpoint list for the model (`GET /api/v1/models/deepseek/deepseek-v4.1-flash/endpoints`) shows `coreweave/fp8` with `response_format`, `structured_outputs`, `tools` and all four `tool_choice` modes, fp8 quantization, and $0.13 per million input tokens and $0.65 per million output tokens.
 
-**What this does not prove.** No page says which zone serves this endpoint. The claim is the weaker one the rule needs: every location CoreWeave publishes is outside China. It is also **not confirmed by a live call**: no request has been sent through the pin, because live calls need Muhammed's approval (SAV-22 §8). The opt-in smoke test `test_text_model_returns_schema_json_from_the_pinned_provider` checks it.
+**What this does not prove.** No page says which zone serves this endpoint. The claim is the weaker one the rule needs: every location CoreWeave publishes is outside China. When this record was written for SAV-10 (17 Nov), it was also **not confirmed by a live call**: no request had been sent through the pin, because live calls need Muhammed's approval (SAV-22 §8). The opt-in smoke test `test_text_model_returns_schema_json_from_the_pinned_provider` checks it. Since then, real calls have reached the pin: on 24 Nov a real save's extraction was refused for the dated model id (the SAV-50 bug), and in the owner-run live check at `b72c3716a959aae3167a097511de6e47ca159739` (28 Nov 2026, SAV-50) one pinned extraction was served by `CoreWeave` through `coreweave/fp8` and accepted. That confirms the route the pin allows is the one used. It still does not show which zone serves it.
 
 **Other endpoints that were looked at:**
 
@@ -129,13 +129,15 @@ Embeddings are matched to their texts by `index`, and only a JSON integer from 0
 
 ### Test fixtures
 
-`tests/fixtures/openrouter/` holds responses **written by hand** from OpenRouter's public documentation of 17 and 18 Nov 2026, with invented content. They are not recordings: SAV-7 kept none. The router-metadata guide's own examples are Responses API replies; the fixtures put the same object next to `choices`, as the guide says it is placed. The first approved live smoke run should be used to check them.
+For SAV-10, `tests/fixtures/openrouter/` held only responses **written by hand** from OpenRouter's public documentation of 17 and 18 Nov 2026, with invented content. They were not recordings: SAV-7 kept none. The router-metadata guide's own examples are Responses API replies; the fixtures put the same object next to `choices`, as the guide says it is placed.
+
+**The recorded exception (SAV-50).** `tests/fixtures/openrouter/dated_model/` holds recorded data: two model records fetched keyless on 28 Nov 2026, and a chat completion whose `model`, `object` and `openrouter_metadata` are copied unchanged from the anonymized evidence of the owner-run live check at `b72c3716a959aae3167a097511de6e47ca159739` (28 Nov 2026, SAV-50); its content, usage and ids are invented. That run confirmed, for one pinned chat completion, that `openrouter_metadata` sits at the top level next to `choices` and names the provider `CoreWeave`. Its folder's README gives the provenance. Every other file in `tests/fixtures/openrouter/` is still hand-written and has not been compared with a recorded real response.
 
 ## Needs the owner's decision
 
 1. **`httpx` becomes a runtime dependency.** It was already in the project, but only as a development tool (for tests). The clients need an async HTTP client when the app runs, so `pyproject.toml` now lists it under `dependencies`. No new package is installed. AGENTS.md §1 asks for approval of a new dependency; this is the request. To undo it: move the line back and replace the transport in `app/models/openrouter/transport.py`.
 2. **The provider.** Is `coreweave/fp8` on the evidence above acceptable, or should the pin be `fireworks/us` (a stated US-only route, about 3.5 times the input price)? Changing it is two lines in `.env`.
-3. **A live smoke run** of `tests/live/` (six calls, a fraction of a cent) to confirm the pin, the routing metadata on a real chat completion and the hand-written fixtures.
+3. **A live smoke run** of `tests/live/` (six calls, a fraction of a cent) to confirm the pin, the routing metadata on a real chat completion and the hand-written fixtures. (SAV-10's request. Since then the owner-run live check at `b72c3716a959aae3167a097511de6e47ca159739` (28 Nov 2026, SAV-50) covered one pinned chat completion and its routing metadata; no run of the six smoke calls is recorded here.)
 
 ## Alternatives considered
 
@@ -160,11 +162,11 @@ Embeddings are matched to their texts by `index`, and only a JSON integer from 0
 - **The Compose `api` service does not receive the model variables yet,** because the API calls no model. The ticket that starts a worker or wires a model into the API adds them to `docker-compose.yml`.
 - **Changing the pinned provider** means changing both `TEXT_MODEL_PROVIDER` and `TEXT_MODEL_PROVIDER_NAME`, and recording the new provider's serving-region evidence here. Where a provider serves from can change; re-check it when the pin or the model changes.
 - **Response caching** on OpenRouter would make every cached text reply fail, because a replay carries no routing metadata. Leave it off for the text model.
-- **`docs/ARCHITECTURE.md` §3.9** says the provider "is verified with the model clients (SAV-10)". This record is that verification so far; the live run is still missing.
+- **`docs/ARCHITECTURE.md` §3.9** says the provider "is verified with the model clients (SAV-10)". This record is that verification so far. When it was written, the live run was missing; the owner-run live check at `b72c3716a959aae3167a097511de6e47ca159739` (28 Nov 2026, SAV-50) has since confirmed the pinned route for one chat completion. The serving zone is still unproven (see "What this does not prove").
 
 ## Still open
 
-1. **Nothing here has run against the real API.** The contracts come from OpenRouter's documentation and SAV-7's reports. In particular, the router-metadata guide shows its examples on the Responses API, and gives `provider` values as display names ("OpenAI") without listing CoreWeave's. If a real chat completion places or names things differently, every text call fails with `ProviderPinViolationError` instead of going through unchecked; the live smoke run shows which.
+1. **Most contracts here are not checked against a recorded real response.** When this record was written for SAV-10, nothing had run against the real API: the contracts came from OpenRouter's documentation and SAV-7's reports, and the router-metadata guide shows its examples on the Responses API and names providers by display name ("OpenAI") without listing CoreWeave's. Since then the owner-run live check at `b72c3716a959aae3167a097511de6e47ca159739` (28 Nov 2026, SAV-50) recorded one pinned chat completion: `openrouter_metadata` at the top level, the provider named `CoreWeave`, the selected endpoint naming the dated id while `model` and `requested` stay undated, and no `attempts` list after one attempt; and the model record's `id` and `canonical_slug`. Still not compared with a recorded real response: the decisions, speech-to-text and embeddings contracts, error bodies, and the routing metadata after a fallback or retry (an `attempts` list). If a real response places or names things differently, a pinned text call fails with `ProviderPinViolationError` instead of going through unchecked.
 2. **Video input** is sent as a base64 data URL in a `video_url` part. OpenRouter documents that form for the Responses API and says Gemini on Vertex needs base64; SAV-7 sent MP4 files successfully, but its request shape was not kept.
 3. **No retry jitter.** Parallel workers that hit a rate limit together wait the same time. Add it if SAV-14's bulk imports show bursts.
 4. **An account-wide allowed-provider list** on OpenRouter would be a third guard for the pin. It is an account setting, so it is Muhammed's to set.
