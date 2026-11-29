@@ -1,0 +1,93 @@
+--- a/tests/pipeline/media/test_media.py	2026-11-29 18:29:06
++++ b/tests/pipeline/media/test_media.py	2026-11-29 18:29:06
+@@ -3,9 +3,12 @@
+ import asyncio
+ import os
+ import shutil
++import signal
+ import sys
+ import time
+ import uuid
++from collections.abc import Iterator
++from contextlib import contextmanager
+ from pathlib import Path
+ 
+ import pytest
+@@ -136,11 +139,14 @@
+ 
+ 
+ def slow_tool(tmp_path: Path, *, ignore_terminate: bool = False) -> tuple[Path, Path, Path]:
+-    """A stand-in for ffprobe that records its pid, works for a while, then leaves a marker."""
++    """A stand-in for ffprobe that records its pid, works for a while, then leaves a marker.
++
++    With `ignore_terminate`, start it inside `refusing_sigterm()`: its shell only
++    reaches `trap` after it is scheduled, and a SIGTERM sent before that kills it.
++    """
+     pid_file = tmp_path / "tool.pid"
+     marker = tmp_path / "tool.finished"
+-    # Ignored from the start: the shell ignores SIGTERM before `exec`, and the
+-    # child inherits that, so no signal can arrive before Python is ready.
++    # The shell ignores SIGTERM before `exec`, and Python inherits that.
+     trap = "trap '' TERM\n" if ignore_terminate else ""
+     script = tmp_path / "slow_tool.py"
+     script.write_text(
+@@ -180,6 +186,24 @@
+ 
+ async def wait_for_pid(pid_file: Path) -> int:
+     return await asyncio.to_thread(read_pid, pid_file)
++
++
++@contextmanager
++def refusing_sigterm(refuse: bool = True) -> Iterator[None]:
++    """Start tools that refuse SIGTERM from their first instruction.
++
++    A child inherits the signal mask of the thread that starts it, so SIGTERM
++    stays pending instead of killing the stand-in's shell before it reaches
++    `trap '' TERM`, which then discards it. SIGKILL can't be blocked.
++    """
++    if not refuse:
++        yield
++        return
++    previous = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
++    try:
++        yield
++    finally:
++        signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+ 
+ 
+ @pytest.mark.parametrize("ignore_terminate", [False, True], ids=["terminates", "needs-kill"])
+@@ -189,7 +213,7 @@
+     program, pid_file, marker = slow_tool(tmp_path, ignore_terminate=ignore_terminate)
+     tools = tool_runner(program, timeout_seconds=60)
+ 
+-    with pytest.raises(TimeoutError):
++    with pytest.raises(TimeoutError), refusing_sigterm(ignore_terminate):
+         async with asyncio.timeout(DEADLINE_SECONDS):
+             await tools.probe(tmp_path / "clip.mp4")
+ 
+@@ -216,7 +240,7 @@
+     program, pid_file, _ = slow_tool(tmp_path, ignore_terminate=True)
+     tools = tool_runner(program, timeout_seconds=DEADLINE_SECONDS)
+ 
+-    with pytest.raises(MediaToolError, match="took longer"):
++    with pytest.raises(MediaToolError, match="took longer"), refusing_sigterm():
+         await tools.probe(tmp_path / "clip.mp4")
+ 
+     assert not is_running(await wait_for_pid(pid_file))
+@@ -245,11 +269,15 @@
+     )
+     started = time.monotonic()
+ 
+-    with pytest.raises(TimeoutError):
++    with pytest.raises(TimeoutError) as raised, refusing_sigterm():
+         async with asyncio.timeout(DEADLINE_SECONDS):
+             await tools.probe(tmp_path / "clip.mp4")
+ 
+     elapsed = time.monotonic() - started
++    # The deadline's cancellation came while the timed-out tool was being stopped:
++    # it was raised again from inside the tool timeout's handler.
++    assert isinstance(raised.value.__cause__, asyncio.CancelledError)
++    assert isinstance(raised.value.__cause__.__context__, TimeoutError)
+     pid = await wait_for_pid(pid_file)
+     assert not is_running(pid)
+     # Bounded: the tool timeout plus SIGTERM's grace and SIGKILL's wait, with slack.
