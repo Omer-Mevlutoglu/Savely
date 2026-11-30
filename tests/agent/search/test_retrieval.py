@@ -5,17 +5,18 @@ No model is called: the decision model and the embedder are fakes.
 """
 
 import logging
+import math
 from datetime import timedelta
 
 import pytest
-from sqlalchemy import update
+from sqlalchemy import text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.search.fallback import FallbackLevel, FallbackReason
 from app.agent.search.normalization import NormalizationMethod
 from app.agent.search.query import CountryRequiredError, Near, SearchQuery
 from app.agent.search.retrieval import AvailabilityGapReason, SearchResult
-from app.db.models import Entity, EntityAvailability, ItemEntity, ItemStatus, SavedItem
+from app.db.models import Entity, EntityAvailability, ItemEntity, ItemStatus, SavedItem, User
 from app.db.types import GeoPoint
 from app.models.errors import ModelUnavailableError
 from tests.agent.retrieval_support import (
@@ -32,6 +33,7 @@ from tests.agent.retrieval_support import (
     retrieval_settings,
     seed_saves,
 )
+from tests.database import TEST_EMBEDDING_DIMENSION
 from tests.db_factories import unit_vector
 
 # A point about 1 km from the seeded café in Bebek, and far from every other place.
@@ -944,3 +946,103 @@ async def test_providers_offered_to_normalization_are_only_the_watchable_ones(
 
     assert STREAMLY in classifier.offered_values
     assert {"Rently", "Buyly", "Apple TV"}.isdisjoint(classifier.offered_values)
+
+
+# --- exact ranking among other users' neighbouring vectors (SAV-52) -------------
+
+RANKED_TEXT = "the one I keep thinking about"
+RANKED_AXIS = 0
+OWN_SAVES = 30
+# Each own save sits a little further from the query than the one before.
+FIRST_ANGLE = 0.1
+ANGLE_STEP = 0.05
+NEIGHBOUR_OWNERS = 5
+# 100 neighbours: more than pgvector's default `hnsw.ef_search` (40) candidates.
+NEIGHBOURS_PER_OWNER = 20
+NEIGHBOUR_SPREAD = 0.0005
+# Leave the HNSW index as the only way to produce a distance order.
+PUSH_PLANNER_TO_VECTOR_INDEX = (
+    "SET LOCAL enable_seqscan = off",
+    "SET LOCAL enable_bitmapscan = off",
+    "SET LOCAL enable_sort = off",
+)
+
+
+def _at_angle(angle: float) -> list[float]:
+    """A unit vector `angle` radians from the query's axis, towards axis 1."""
+    vector = [0.0] * TEST_EMBEDDING_DIMENSION
+    vector[RANKED_AXIS] = math.cos(angle)
+    vector[RANKED_AXIS + 1] = math.sin(angle)
+    return vector
+
+
+def _neighbour(step: int) -> list[float]:
+    """A vector nearer to the query than any of the asking user's saves."""
+    vector = [0.0] * TEST_EMBEDDING_DIMENSION
+    vector[RANKED_AXIS] = 1.0
+    vector[RANKED_AXIS + 2] = step * NEIGHBOUR_SPREAD
+    return vector
+
+
+async def _seed_saves_among_neighbours(
+    session: AsyncSession,
+) -> tuple[User, list[SavedItem], set[object]]:
+    """One user's saves, nearest first, and the ids of other users' nearer saves."""
+    user = User(display_name="Asking User", country="US")
+    owners = [User(display_name=f"Neighbour {index}") for index in range(NEIGHBOUR_OWNERS)]
+    session.add_all([user, *owners])
+    await session.flush()
+    own = [
+        SavedItem(
+            user_id=user.id,
+            platform="instagram",
+            platform_post_id=f"own-{index}",
+            summary=f"Own save {index}",
+            embedding=_at_angle(FIRST_ANGLE + index * ANGLE_STEP),
+            status=ItemStatus.DONE,
+            saved_at=NOW - timedelta(hours=index),
+        )
+        for index in range(OWN_SAVES)
+    ]
+    neighbours = [
+        SavedItem(
+            user_id=owner.id,
+            platform="instagram",
+            platform_post_id=f"neighbour-{step}",
+            summary=f"Neighbouring save {step}",
+            embedding=_neighbour(owner_index * NEIGHBOURS_PER_OWNER + step),
+            status=ItemStatus.DONE,
+            saved_at=NOW,
+        )
+        for owner_index, owner in enumerate(owners)
+        for step in range(NEIGHBOURS_PER_OWNER)
+    ]
+    session.add_all([*own, *neighbours])
+    await session.flush()
+    return user, own, {item.id for item in neighbours}
+
+
+@pytest.mark.parametrize("planner", ["as-planned", "pushed-to-vector-index"])
+async def test_vector_ranking_is_exact_and_never_returns_another_users_saves(
+    db_session: AsyncSession, planner: str
+) -> None:
+    """Guards record 0014's exact ranking, whichever plan Postgres would like to use.
+
+    Other users' saves are nearer to the query than any of the user's own. The
+    HNSW index picks its candidates before the user filter, so a ranking it could
+    serve would lose the user's saves. Search's tie-breakers keep it exact.
+    """
+    user, own, neighbour_ids = await _seed_saves_among_neighbours(db_session)
+    if planner == "pushed-to-vector-index":
+        for setting in PUSH_PLANNER_TO_VECTOR_INDEX:
+            await db_session.execute(text(setting))
+    settings = retrieval_settings()
+    retriever = build_retriever(
+        embedder=MappedEmbedder(axes={RANKED_TEXT: RANKED_AXIS}), settings=settings
+    )
+
+    result = await retriever.search(db_session, SearchQuery(user_id=user.id, text=RANKED_TEXT))
+
+    assert ids(result) == [item.id for item in own[: settings.search_max_results]]
+    assert {hit.level for hit in result.hits} == {FallbackLevel.NORMAL}
+    assert neighbour_ids.isdisjoint(ids(result))

@@ -1,6 +1,6 @@
 # SAV-52: missing rows in user-filtered vector ranking
 
-Status: findings and a proposed fix, for the owner's review. No production code, query, index, migration, shared test, fixture, assertion, ADR or architecture text is changed by this investigation.
+Status: findings, and the small fix Muhammed approved on 30 Nov 2026 (see [Fix](#fix-approved-30-nov-2026)): the schema test ranks like search with a regression test, search gets an exact-order and user-isolation guard, and ADR 0014 is clarified. The index stays. No production code, query, index, migration, fixture or architecture text is changed.
 
 All data is synthetic. No real save, caption, transcript or user was read.
 
@@ -329,9 +329,9 @@ Nothing found here connects to SAV-49's missed Kadıköy save:
 
 The real retest's saves were not inspected (out of scope). So the claim is limited: the evidence shows no link and points away from one; the relationship is not proven either way.
 
-## Proposed fix (not implemented)
+## Fix (approved 30 Nov 2026)
 
-No production code, migration, threshold, shared test, ADR or architecture change is made in this round. For the owner and Jarvis to decide:
+Muhammed approved steps 1–3 below and decided to **keep `ix_saved_item_embedding`** with no migration. Steps 1–3 are implemented on this branch: `tests/db/test_db_schema.py` (`ranked_by_similarity`, `test_ranking_keeps_the_users_saves_among_nearer_saves_of_other_users`), `tests/agent/search/test_retrieval.py` (`test_vector_ranking_is_exact_and_never_returns_another_users_saves`, as planned and pushed towards the index) and ADR 0014 (decision 2 and an update under consequences). Their validation runs in a slot Jarvis schedules; the evidence goes to `sav-52-evidence/fix-validation/`. The text below is the proposal as approved:
 
 1. **Schema test ranks exactly, as the application does** (`tests/db/test_db_schema.py`, query only, assertion unchanged). Add `SavedItem.id` as a second sort key, mirroring `_ranking`'s tie-breakers. Add a regression test next to it: other users' neighbouring saves in the same transaction, the planner pushed onto the index with `SET LOCAL enable_seqscan/enable_bitmapscan/enable_sort = off`, and the two-row assertion.
    - **Its evidence is fail-before, pass-after.** By hand in round 0 (raw output lost), with 200 live neighbouring saves of 50 other users in one transaction and the planner pushed onto the index, the current distance-only query returned 0 of the 2 rows and `ORDER BY distance, id` returned both, through a Sort over the user's rows. The regression test must fail at base and pass with the change. It needs no VACUUM, timing or fixture change.
@@ -345,7 +345,7 @@ Verification for the fix, when it is authorized:
 - the full sequence with the probe plugin, run at least 10 times, shows no ranking failure, and each record's `actual` plan for the test is not an HNSW scan;
 - `EXPLAIN` of L0 never names `ix_saved_item_embedding`.
 
-**Owner decision, separate from the fix:** keep or drop `ix_saved_item_embedding`. No application query used it in the scenarios tried, and it adds work on every insert. Dropping it is a migration and a change to ADR 0007, so it needs Muhammed's approval. If per-user sizes later need approximate search, `hnsw.iterative_scan` alone may not be enough (round 1: 14 of 600 with `strict_order`). That would need its own ADR, with recall measured on the eval set.
+**Owner decision, separate from the fix (decided 30 Nov 2026: keep it):** keep or drop `ix_saved_item_embedding`. No application query used it in the scenarios tried, and it adds work on every insert. Dropping it is a migration and a change to ADR 0007, so it needs Muhammed's approval. If per-user sizes later need approximate search, `hnsw.iterative_scan` alone may not be enough (round 1: 14 of 600 with `strict_order`). That would need its own ADR, with recall measured on the eval set.
 
 Rejected:
 

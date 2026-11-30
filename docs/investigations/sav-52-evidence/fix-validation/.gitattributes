@@ -1,0 +1,2 @@
+# Patches and raw outputs are kept byte for byte, including the blank context lines of diffs.
+* -whitespace

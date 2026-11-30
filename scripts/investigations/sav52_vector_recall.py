@@ -47,7 +47,11 @@ from sqlalchemy.pool import NullPool
 from app.agent.search.fallback import FallbackLevel
 from app.agent.search.query import SearchQuery
 from app.db.models import SavedItem
-from scripts.investigations.sav52_pytest_probe import TARGET_STATEMENT_PARTS, git_output
+from scripts.investigations.sav52_pytest_probe import (
+    APPLICATION_STATEMENT_PARTS,
+    TARGET_STATEMENT_PARTS,
+    git_output,
+)
 from tests.agent.retrieval_support import MappedEmbedder, build_retriever, retrieval_settings
 from tests.database import (
     ADMIN_URL_VARIABLE,
@@ -84,10 +88,6 @@ FORCE_HNSW = (
     "SET LOCAL enable_sort = off",
 )
 STRICT_ORDER = "SET LOCAL hnsw.iterative_scan = strict_order"
-APPLICATION_STATEMENT_PARTS = (
-    "SELECT saved_item.id, saved_item.status",
-    "saved_item.embedding <=>",
-)
 TEST_REFERENCE_QUERY = (
     "WITH own AS MATERIALIZED (SELECT id, embedding FROM saved_item WHERE user_id = :user_id) "
     "SELECT id FROM own ORDER BY embedding <=> CAST(:question AS vector)"

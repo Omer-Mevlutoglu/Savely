@@ -1,16 +1,20 @@
-r"""A pytest plugin that records the vector-ranking test's actual plan and outcome (SAV-52).
+r"""A pytest plugin that records vector-ranking tests' actual plans and outcomes (SAV-52).
 
-Load it with `-p scripts.investigations.sav52_pytest_probe`. For
-`test_items_are_ranked_by_embedding_similarity` only, it appends one JSON line
-to `--sav52-log` with:
+Load it with `-p scripts.investigations.sav52_pytest_probe`. For each test
+function named by `--sav52-test` (repeatable; by default
+`test_items_are_ranked_by_embedding_similarity`), it appends one JSON line per
+run to `--sav52-log` with:
 
-- `actual`: the plan of the test's own statement. While the test runs, the
-  plugin listens to every SQLAlchemy engine. When the test sends its ranking
-  query (`SELECT saved_item.id, saved_item.embedding … ORDER BY
-  saved_item.embedding <=> …`, after its rows are flushed), the plugin first
-  runs `EXPLAIN (ANALYZE, BUFFERS)` of exactly that statement with exactly its
-  parameters, on the same connection and in the same transaction. The query
-  only reads, so running it once more does not change what the test sees.
+- `actual`: the plan of the first vector-ranking statement the test sends.
+  While the test runs, the plugin listens to every SQLAlchemy engine. It
+  captures the schema tests' ranking query (`SELECT saved_item.id,
+  saved_item.embedding … ORDER BY saved_item.embedding <=> …`) or search's L0
+  query (`SELECT saved_item.id, saved_item.status … saved_item.embedding <=> …`),
+  and first runs `EXPLAIN (ANALYZE, BUFFERS)` of exactly that statement with
+  exactly its parameters, on the same connection and in the same transaction,
+  so planner settings the test made apply. The query only reads, so running it
+  once more does not change what the test sees; this is instrumentation, and
+  its timings are not the test's.
 - `surrogate`: what was recorded before the test's transaction opened, on a
   separate connection: the table's statistics and the plan of `SELECT id …`
   for a random user. Records written before this plugin captured `actual`
@@ -47,7 +51,7 @@ from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
-RECORD_FORMAT = "sav52-probe/2"
+RECORD_FORMAT = "sav52-probe/3"
 TARGET_TEST = "test_items_are_ranked_by_embedding_similarity"
 QUESTION = "[0.9,0.1,0,0,0,0,0,0]"
 MAINTENANCE_CHOICES = ("none", "analyze", "vacuum", "vacuum-in-use")
@@ -57,6 +61,15 @@ TARGET_STATEMENT_PARTS = (
     "WHERE saved_item.user_id =",
     "ORDER BY saved_item.embedding <=>",
 )
+# Parts of the SQL of search's L0 query (`HybridRetriever._find`).
+APPLICATION_STATEMENT_PARTS = (
+    "SELECT saved_item.id, saved_item.status",
+    "saved_item.embedding <=>",
+)
+CAPTURED_STATEMENTS = {
+    "test ranking": TARGET_STATEMENT_PARTS,
+    "search L0": APPLICATION_STATEMENT_PARTS,
+}
 STATISTICS_QUERY = """
 SELECT t.relpages, t.reltuples, i.relpages AS hnsw_relpages, i.reltuples AS hnsw_reltuples,
        pg_relation_size('saved_item') / current_setting('block_size')::int AS blocks,
@@ -77,6 +90,12 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     group = parser.getgroup("sav52", "SAV-52 vector-ranking probe")
     group.addoption("--sav52-log", default="sav52-probe.jsonl", help="JSON lines to append to")
     group.addoption("--sav52-before", default="none", choices=MAINTENANCE_CHOICES)
+    group.addoption(
+        "--sav52-test",
+        action="append",
+        default=None,
+        help=f"test function to probe, repeatable (default: {TARGET_TEST})",
+    )
 
 
 async def _maintain(database_url: URL, step: str) -> None:
@@ -154,10 +173,21 @@ class _ActualPlanCapture:
         _context: object,
         _executemany: bool,
     ) -> None:
-        if "actual" in self.record or not all(part in statement for part in TARGET_STATEMENT_PARTS):
+        if "actual" in self.record:
+            return
+        kind = next(
+            (
+                name
+                for name, parts in CAPTURED_STATEMENTS.items()
+                if all(part in statement for part in parts)
+            ),
+            None,
+        )
+        if kind is None:
             return
         actual: dict[str, Any] = {
             "observed_at": datetime.now(UTC).isoformat(),
+            "kind": kind,
             "statement": statement,
             "parameters": [str(value) for value in parameters],
         }
@@ -180,14 +210,19 @@ def sav52_probe(request: pytest.FixtureRequest) -> Iterator[None]:
     surrogate is read before `db_session` opens the test's transaction, and the
     listener is in place when the test sends its query.
     """
-    if request.node.name != TARGET_TEST:
+    probed = request.config.getoption("--sav52-test") or [TARGET_TEST]
+    if getattr(request.node, "originalname", request.node.name) not in probed:
         yield
         return
     database_url: URL = request.getfixturevalue("migrated_database_url")
     step = request.config.getoption("--sav52-before")
     if step != "none":
         asyncio.run(_maintain(database_url, step))
-    record: dict[str, Any] = {"format": RECORD_FORMAT, "before": step}
+    record: dict[str, Any] = {
+        "format": RECORD_FORMAT,
+        "test": request.node.nodeid,
+        "before": step,
+    }
     record.update(_run_identity(request.config))
     record["surrogate"] = asyncio.run(_observe_surrogate(database_url))
     request.node.stash[_RECORD_KEY] = record
