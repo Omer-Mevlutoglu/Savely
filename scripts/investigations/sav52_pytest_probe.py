@@ -8,7 +8,7 @@ run to `--sav52-log` with:
 - `actual`: the plan of the first vector-ranking statement the test sends.
   While the test runs, the plugin listens to every SQLAlchemy engine. It
   captures the schema tests' ranking query (`SELECT saved_item.id,
-  saved_item.embedding … ORDER BY saved_item.embedding <=> …`) or search's L0
+  saved_item.embedding … saved_item.embedding <=> …`) or search's L0
   query (`SELECT saved_item.id, saved_item.status … saved_item.embedding <=> …`),
   and first runs `EXPLAIN (ANALYZE, BUFFERS)` of exactly that statement with
   exactly its parameters, on the same connection and in the same transaction,
@@ -59,7 +59,7 @@ MAINTENANCE_CHOICES = ("none", "analyze", "vacuum", "vacuum-in-use")
 TARGET_STATEMENT_PARTS = (
     "SELECT saved_item.id, saved_item.embedding",
     "WHERE saved_item.user_id =",
-    "ORDER BY saved_item.embedding <=>",
+    "saved_item.embedding <=>",  # with or without the parentheses `.asc()` adds
 )
 # Parts of the SQL of search's L0 query (`HybridRetriever._find`).
 APPLICATION_STATEMENT_PARTS = (

@@ -1,0 +1,102 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.12.15, pytest-9.2.0, pluggy-1.7.0 -- /Users/muhammederbay/Documents/Work/Personal_projects/SavedAgents-worktrees/sav-52-vector-ranking-investigation/.venv/bin/python
+rootdir: /Users/muhammederbay/Documents/Work/Personal_projects/SavedAgents-worktrees/sav-52-fix-check
+configfile: pyproject.toml
+plugins: anyio-4.16.0, asyncio-1.5.0
+asyncio: mode=Mode.AUTO, debug=False, asyncio_default_fixture_loop_scope=function, asyncio_default_test_loop_scope=function
+collecting ... collected 2 items
+
+tests/db/test_db_schema.py::test_items_are_ranked_by_embedding_similarity PASSED [ 50%]
+tests/db/test_db_schema.py::test_ranking_keeps_the_users_saves_among_nearer_saves_of_other_users FAILED [100%]
+
+=================================== FAILURES ===================================
+_____ test_ranking_keeps_the_users_saves_among_nearer_saves_of_other_users _____
+
+db_session = <sqlalchemy.ext.asyncio.session.AsyncSession object at 0x10b1307a0>
+
+    async def test_ranking_keeps_the_users_saves_among_nearer_saves_of_other_users(
+        db_session: AsyncSession,
+    ) -> None:
+        user = await add_user(db_session)
+        similar = reel_saved_by(user, embedding=unit_vector(0))
+        different = reel_saved_by(user, platform_post_id=OTHER_REEL_ID, embedding=unit_vector(1))
+        db_session.add_all([different, similar])
+        await add_neighbours_of_other_users(db_session)
+        for setting in PUSH_PLANNER_TO_VECTOR_INDEX:
+            await db_session.execute(text(setting))
+    
+        ranked = await db_session.execute(ranked_by_similarity(user))
+    
+>       assert ranked.all() == [(similar.id, unit_vector(0)), (different.id, unit_vector(1))]
+E       AssertionError: assert [] == [(UUID('f295f728-d13a-439d-a58e-2480451ff590'), [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]), (UUID('41f83bc6-1d00-4680-a609-d80f395ecb3e'), [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])]
+E         
+E         Right contains 2 more items, first extra item: (UUID('f295f728-d13a-439d-a58e-2480451ff590'), [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, ...])
+E         
+E         Full diff: (-: missing in left side, +: extra in left side)
+E         + []
+E         - [
+E         -     (
+E         -         UUID('f295f728-d13a-439d-a58e-2480451ff590'),
+E         -         [
+E         -             1.0,
+E         -             0.0,
+E         -             0.0,
+E         -             0.0,
+E         -             0.0,
+E         -             0.0,
+E         -             0.0,
+E         -             0.0,
+E         -         ],
+E         -     ),
+E         -     (
+E         -         UUID('41f83bc6-1d00-4680-a609-d80f395ecb3e'),
+E         -         [
+E         -             0.0,
+E         -             1.0,
+E         -             0.0,
+E         -             0.0,
+E         -             0.0,
+E         -             0.0,
+E         -             0.0,
+E         -             0.0,
+E         -         ],
+E         -     ),
+E         - ]
+
+tests/db/test_db_schema.py:402: AssertionError
+=========================== short test summary info ============================
+FAILED tests/db/test_db_schema.py::test_ranking_keeps_the_users_saves_among_nearer_saves_of_other_users - AssertionError: assert [] == [(UUID('f295f728-d13a-439d-a58e-2480451ff590'), [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]), (UUID('41f83bc6-1d00-4680-a609-d80f395ecb3e'), [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])]
+  
+  Right contains 2 more items, first extra item: (UUID('f295f728-d13a-439d-a58e-2480451ff590'), [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, ...])
+  
+  Full diff: (-: missing in left side, +: extra in left side)
+  + []
+  - [
+  -     (
+  -         UUID('f295f728-d13a-439d-a58e-2480451ff590'),
+  -         [
+  -             1.0,
+  -             0.0,
+  -             0.0,
+  -             0.0,
+  -             0.0,
+  -             0.0,
+  -             0.0,
+  -             0.0,
+  -         ],
+  -     ),
+  -     (
+  -         UUID('41f83bc6-1d00-4680-a609-d80f395ecb3e'),
+  -         [
+  -             0.0,
+  -             1.0,
+  -             0.0,
+  -             0.0,
+  -             0.0,
+  -             0.0,
+  -             0.0,
+  -             0.0,
+  -         ],
+  -     ),
+  - ]
+========================= 1 failed, 1 passed in 1.08s ==========================

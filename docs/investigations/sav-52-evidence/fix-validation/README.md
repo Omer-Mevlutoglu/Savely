@@ -1,6 +1,35 @@
 # SAV-52 fix validation
 
-Validation of the approved fix (Muhammed, 30 Nov 2026): the schema ranking query with search's tie-breakers and its regression test, search's exact-order and user-isolation guard, and the ADR 0014 clarification. **Status: pending.** Validation runs only in a test slot Jarvis grants, after SAV-51's release. Until then this directory holds only the inputs below; nothing here has been run.
+Validation of the approved fix (Muhammed, 30 Nov 2026): the schema ranking query with search's tie-breakers and its regression test, search's exact-order and user-isolation guard, and the ADR 0014 clarification.
+
+**Status: steps 1–3 done** on 30 Nov 2026, 15:01–15:05 UTC, in the slot Jarvis granted after SAV-51's release, at fix head `2a09b99a374af040d7424a851f73c2f537b88c25` (base `2b3e84c7575072b6c0f1d573167d231b85d40efd`). The results are below.
+
+**Step 4 runs after this directory is committed**, on that exact commit, as Jarvis asked: the full suite must test the delivered SHA. Its log is kept outside the repository and its result is reported on SAV-52, so committing it cannot create an untested head.
+
+## Results
+
+Each step ran once. The outputs are complete. `commands.log` has every command with its time, SHA and exit code. `occupancy.log` has the runner checks before each step, with load, swap and memory; the 1-minute load was 3.0–5.0, coming down from a 15-minute average of 28.9 at the start. `environment.txt` has the versions. Plans are the probe's **instrumented** `EXPLAIN (ANALYZE, BUFFERS)` of each test's own statement, run once more just before the test runs it; their times describe that extra execution only.
+
+| Step | Tree | Tests | Outcome | Actual plan |
+|---|---|---|---|---|
+| 1 | `2a09b99` (this worktree) | schema test, regression, guard as planned, guard pushed | **4 passed** (`head-run.log`) | guard: Sort over the user's rows (pushed: a disabled Sort, never the index). The two schema tests recorded **no plan** (see 1b) |
+| 1b | `2a09b99` plus the probe fix (now committed) | the same four, **instrumentation-only re-run** | **4 passed** (`head-run-rerun.log`, `head-probe-rerun.jsonl`) | all four: Sort over the user's rows; pushed variants: disabled Sort. Never `ix_saved_item_embedding` |
+| 2 | scratch worktree at `2a09b99` + `base-schema-query-distance-only.patch` (`base-query-applied.diff`) | schema test, regression | schema test **passed**; regression **failed as expected** (`base-query-run.log`) | regression: `Index Scan using ix_saved_item_embedding`, `Rows Removed by Filter: 40`, **0 rows** |
+| 3 | the same scratch worktree + `mutation-search-ranking-without-tie-breakers.patch` (`mutation-applied.diff`), then removed | guard, both variants | as planned **passed**; pushed **failed as expected** (`mutation-run.log`) | as planned: Sort; pushed: `Index Scan using ix_saved_item_embedding`, `Rows Removed by Filter: 40`, **0 rows** |
+
+Expected and returned ids:
+
+- **Step 2, regression with the base query:** expected `[(f295f728-d13a-439d-a58e-2480451ff590, unit axis 0), (41f83bc6-1d00-4680-a609-d80f395ecb3e, unit axis 1)]`, returned `[]`. The full `-vv` diff is in `base-query-run.log`.
+- **Step 3, pushed guard under the mutation:** expected the user's 20 nearest saves (the 20 ids are listed in `mutation-run.log`, first `627b9a5c-b4e0-49ef-9ae1-0f6ff3b44566`), returned `[]`.
+- With the fix, steps 1 and 1b passed their assertions: the expected ids in order, at L0, and none of the 100 neighbouring saves.
+
+Disclosures:
+
+- **Step 1b is an extra run** of the four targeted tests, outside the granted counts. It was made only to record the missing plans, and its outcomes match step 1's. In step 1 the probe captured no statement for the two schema tests. The fixed query compiles to `ORDER BY (saved_item.embedding <=> $2) ASC NULLS LAST, …`, with parentheses that the probe's pattern `ORDER BY saved_item.embedding <=>` did not allow. The pattern is now `saved_item.embedding <=>`, matching both forms. Step 1's log and records are kept unchanged.
+- In steps 2 and 3 the scratch worktree ran the probe as committed in `2a09b99` (the old pattern). It still captured both base-query and search statements, because neither has the parentheses.
+- Every record's tree identity is right: steps 1 and 1b show this worktree at `2a09b99`; steps 2 and 3 show `sav-52-fix-check` at `2a09b99` with the patch listed in `git_changes`. `--sav52-log=PATH` was passed as one argument.
+- The mutation was never committed; the production query is unchanged. The scratch worktree was removed after its evidence was saved.
+
 
 ## Inputs (never applied to the branch)
 
@@ -67,6 +96,8 @@ export TESTS="tests/db/test_db_schema.py::test_items_are_ranked_by_embedding_sim
 
 4. **The full offline suite, once, with the media tools.** The host has no `ffmpeg`, so the suite runs in a throwaway `python:3.12-bookworm` container on this ticket's Compose network. Like SAV-53's runner, it installs `ffmpeg` with apt and the project's existing dependencies with pip, from `git archive` of the head. No new dependency, live call or `.env` is involved:
 
+   Run it on the commit that adds these results (the delivered head), with its log outside the repository (for example in the run folder), and report the result on SAV-52:
+
    ```bash
    git archive --format=tar "$HEAD_SHA" | docker run --rm -i --network "${COMPOSE_PROJECT}_default" \
      -e TEST_DATABASE_ADMIN_URL=postgresql+asyncpg://savely:sav52-synthetic@db:5432/postgres \
@@ -79,7 +110,7 @@ export TESTS="tests/db/test_db_schema.py::test_items_are_ranked_by_embedding_sim
        runuser -u tester -- /home/tester/venv/bin/pip install -q --editable ".[dev]"
        python --version; ffmpeg -version | head -1
        runuser -u tester -- env PATH=/home/tester/venv/bin:$PATH TEST_DATABASE_ADMIN_URL="$TEST_DATABASE_ADMIN_URL" TEST_REDIS_URL="$TEST_REDIS_URL" pytest -p no:cacheprovider' \
-     > $OUT/full-suite.log 2>&1
+     > /path/outside/the/repository/full-suite.log 2>&1
    ```
 
 5. **Cleanup and release.** Stop this ticket's Compose project only, then release the slot to Jarvis:
