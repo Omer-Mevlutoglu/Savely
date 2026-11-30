@@ -103,4 +103,6 @@ source_paths = ["app/"]
 # Migrations run in a separate Alembic process, which never loads the mutated copy.
 do_not_mutate = ["app/db/migrations/*"]
 # Files the tests read next to the code. mutmut already copies tests/ and pyproject.toml.
-also_copy = ["alembic.ini", "Dockerfile", ".env.example", "docs/", "scripts/", "evals/"]
+# .github/: the CI helper tests read the workflows of the tree under test
+# (tests/scripts/test_mutation_copy.py).
+also_copy = ["alembic.ini", "Dockerfile", ".env.example", "docs/", "scripts/", "evals/", ".github/"]
