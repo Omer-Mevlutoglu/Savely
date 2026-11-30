@@ -23,12 +23,21 @@ An endpoint that was only a candidate (`selected: false`) says nothing about
 where the request went. What it reached is the selected endpoint and the
 attempt history, so those are what the pin is checked against.
 
+**Dated model ids.** OpenRouter can name the model that served a request by
+its dated id, `deepseek/deepseek-v4.1-flash-20260910`, when the request asked
+for `deepseek/deepseek-v4.1-flash` (SAV-50). The chat completion carries no
+field that links the two; OpenRouter's model record does (`canonical_slug`,
+read by `app.models.openrouter.catalog`). So the check takes the set of ids
+that name the configured model, and the caller decides what is in it: the
+configured id, plus the dated id its model record links to it.
+
 `verify_pinned_route` checks a reply against a pin and fails closed: missing,
 malformed, ambiguous or contradictory evidence is a `RouteEvidenceError`, never
 a pass. `selected_provider` reads the same evidence leniently, for models that
 are not pinned and only report the provider for the record.
 """
 
+from collections.abc import Collection
 from dataclasses import dataclass
 from http import HTTPStatus
 
@@ -48,18 +57,26 @@ class RouteEvidenceError(Exception):
         problem: What is wrong with the evidence, in fixed words with no
             response content.
         actual_provider: The provider the evidence names instead, if it names one.
+        actual_model: The model id the evidence names instead, if it names one.
     """
 
-    def __init__(self, problem: str, actual_provider: str | None = None) -> None:
+    def __init__(
+        self,
+        problem: str,
+        actual_provider: str | None = None,
+        actual_model: str | None = None,
+    ) -> None:
         """Create the error.
 
         Args:
             problem: What is wrong with the evidence.
             actual_provider: The provider the evidence names instead, if any.
+            actual_model: The model id the evidence names instead, if any.
         """
         super().__init__(problem)
         self.problem = problem
         self.actual_provider = actual_provider
+        self.actual_model = actual_model
 
 
 @dataclass(frozen=True)
@@ -76,18 +93,18 @@ class _Attempt:
     status: int
 
 
-def verify_pinned_route(body: JsonObject, *, provider_name: str, model: str) -> str:
+def verify_pinned_route(body: JsonObject, *, provider_name: str, models: Collection[str]) -> str:
     """Check that the pinned provider, and only it, handled a reply.
 
     Every one of these must hold:
 
     - the reply carries routing metadata;
     - exactly one endpoint is selected, and it is the pinned provider serving
-      the configured model;
+      one of `models`;
     - the attempt number is a JSON integer of 1 or more;
-    - every attempt in the history was made to the pinned provider and the
-      configured model. A failed attempt elsewhere still means the request
-      was sent elsewhere;
+    - every attempt in the history was made to the pinned provider and one of
+      `models`. A failed attempt elsewhere still means the request was sent
+      elsewhere;
     - after more than one attempt, the history is complete: one entry per
       attempt, the last one successful. Without it the earlier attempts are
       unidentified, so the routing is not proven;
@@ -99,7 +116,8 @@ def verify_pinned_route(body: JsonObject, *, provider_name: str, model: str) -> 
     Args:
         body: The chat completion response.
         provider_name: The pinned provider's name, compared without regard to case.
-        model: The configured model id, compared exactly.
+        models: The ids that name the configured model, compared exactly: the
+            configured id, and the dated id OpenRouter links to it, if any.
 
     Returns:
         The provider name as the selected endpoint reports it.
@@ -121,9 +139,11 @@ def verify_pinned_route(body: JsonObject, *, provider_name: str, model: str) -> 
     served_by = selected[0]
     if not _same_provider(served_by.provider, provider_name):
         raise RouteEvidenceError("another provider served the reply", served_by.provider)
-    if served_by.model != model:
-        raise RouteEvidenceError("the selected endpoint serves another model", served_by.provider)
-    _verify_attempt_history(metadata, provider_name=provider_name, model=model)
+    if served_by.model not in models:
+        raise RouteEvidenceError(
+            "the selected endpoint serves another model", actual_model=served_by.model
+        )
+    _verify_attempt_history(metadata, provider_name=provider_name, models=models)
     top_level_provider = body.get("provider")
     if top_level_provider is not None and not (
         isinstance(top_level_provider, str) and _same_provider(top_level_provider, provider_name)
@@ -174,14 +194,16 @@ def _endpoint(raw_endpoint: object) -> _Endpoint:
     return _Endpoint(provider=provider, model=model, selected=selected)
 
 
-def _verify_attempt_history(metadata: JsonObject, *, provider_name: str, model: str) -> None:
+def _verify_attempt_history(
+    metadata: JsonObject, *, provider_name: str, models: Collection[str]
+) -> None:
     attempt_number = _attempt_number(metadata)
     attempts = _attempts(metadata)
     for attempt in attempts:
         if not _same_provider(attempt.provider, provider_name):
             raise RouteEvidenceError("the router tried another provider", attempt.provider)
-        if attempt.model != model:
-            raise RouteEvidenceError("the router tried another model", attempt.provider)
+        if attempt.model not in models:
+            raise RouteEvidenceError("the router tried another model", actual_model=attempt.model)
     if attempt_number == _FIRST_ATTEMPT and not attempts:
         # One attempt, and it is the selected endpoint: nothing else was called.
         return

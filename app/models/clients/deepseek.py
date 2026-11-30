@@ -11,6 +11,7 @@ with `ProviderRouteUnavailableError`. It is never sent somewhere else.
 """
 
 from app.models.clients.chat_completions import ChatCompletionsGenerator, ProviderPin
+from app.models.openrouter.catalog import ModelCatalog
 from app.models.openrouter.transport import OpenRouterTransport
 
 
@@ -25,6 +26,7 @@ class DeepSeekGenerator(ChatCompletionsGenerator):
         model: str,
         timeout_seconds: float,
         provider_pin: ProviderPin,
+        model_catalog: ModelCatalog,
     ) -> None:
         """Create the client.
 
@@ -34,6 +36,7 @@ class DeepSeekGenerator(ChatCompletionsGenerator):
             model: The text model's id.
             timeout_seconds: How long one attempt may take.
             provider_pin: The only provider that may serve the model.
+            model_catalog: Where the model's dated id is looked up.
         """
         super().__init__(
             transport,
@@ -41,4 +44,5 @@ class DeepSeekGenerator(ChatCompletionsGenerator):
             model=model,
             timeout_seconds=timeout_seconds,
             provider_pin=provider_pin,
+            model_catalog=model_catalog,
         )
