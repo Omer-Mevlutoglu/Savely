@@ -1,8 +1,11 @@
 # SAV-51: media timeout-clean-up cancellation test, worker-deadline and retrieval-speed tests
 
-Findings only. No app code, test, assertion, timeout or shared file was changed. The
-proposed fix is in [`sav-51/proposed-test-fix.diff`](sav-51/proposed-test-fix.diff)
-and is **not applied**.
+The investigation changed no app code, test, assertion, timeout or shared file. The
+fix it proposed, [`sav-51/proposed-test-fix.diff`](sav-51/proposed-test-fix.diff),
+was reviewed (APPROVE at `8e0863b`). Muhammed approved applying it on 30 Nov 2026,
+and it is **applied** to `tests/pipeline/media/test_media.py` in the SAV-51
+implementation commit that follows `8e0863b`, unchanged from the diff. The sections
+below describe the investigation as it stood before that commit.
 
 Evidence comes in two kinds, and this report keeps them apart:
 
@@ -144,7 +147,7 @@ Until round 1 none of them had failed in a recorded natural run. In round 1, `[t
 | 0.45 s late | FAILED (never recorded its pid) | passed | passed | passed | FAILED (`MediaToolError: slow_tool took longer than 0.3 s`) |
 | 1.5 s late | FAILED (pid) | FAILED (pid) | passed | FAILED (pid) | FAILED (`MediaToolError`) |
 
-## Proposed smallest fix (not applied; owner review first)
+## Proposed smallest fix (applied after owner approval, 30 Nov 2026)
 
 Test-only, in `tests/pipeline/media/test_media.py`, 69 lines added and 14 changed: [`sav-51/proposed-test-fix.diff`](sav-51/proposed-test-fix.diff), revised in round 1. No app code, timeout, retry, skip or `conftest.py` change.
 
