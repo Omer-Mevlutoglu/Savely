@@ -1,7 +1,7 @@
 # 0010: Model clients, and the provider that serves DeepSeek
 
 - Status: proposed. Three points need Muhammed's answer before the pull request: see [Needs the owner's decision](#needs-the-owners-decision). The model choices themselves were approved in SAV-7 (decision record 0008).
-- Date: 2026-11-17. Updated 2026-11-28 for dated model ids (SAV-50): see [Dated model ids](#dated-model-ids-sav-50).
+- Date: 2026-11-17. Updated 2026-11-28 for dated model ids (SAV-50): see [Dated model ids](#dated-model-ids-sav-50). Updated 2026-11-30 for out-of-credits errors in speech-to-text and the pipeline (SAV-47).
 - Ticket: SAV-10 (0008 is SAV-7's record on the model choices; 0009 is SAV-11's on webhook ingestion, which arrives with its own pull request)
 
 ## Context
@@ -18,7 +18,7 @@ Every model call goes through OpenRouter with one key, and every model sits behi
 
 1. **Four interfaces in `app/models/base.py`:** `Classifier.decide`, `Transcriber.transcribe`, `Generator.generate` and `Embedder.embed`, with plain value types. The rest of the code imports only `base`, `errors` and `factory` from `app/models/`; a test (`tests/models/test_model_boundary.py`) fails on any other import from the package, and on any model SDK import outside it.
 2. **One HTTP transport, no model SDK.** `app/models/openrouter/transport.py` adds the key, applies each call's timeout, retries, and maps failures to error types. The clients build and read JSON themselves. An SDK would not cover the decisions endpoint or OpenRouter's JSON transcription format, and would be a second new dependency.
-3. **Retries:** timeouts, connection failures and HTTP 408, 429, 500, 502, 503, 504, 524 and 529 are tried again, up to `OPENROUTER_MAX_ATTEMPTS` in total. The wait starts at `OPENROUTER_RETRY_BASE_DELAY_SECONDS`, doubles each time, follows a longer `Retry-After` header, and never passes `OPENROUTER_RETRY_MAX_DELAY_SECONDS`. Every other failure is raised at once. An `error` object inside an HTTP 200 is treated as the error it describes.
+3. **Retries:** timeouts, connection failures and HTTP 408, 429, 500, 502, 503, 504, 524 and 529 are tried again, up to `OPENROUTER_MAX_ATTEMPTS` in total. The wait starts at `OPENROUTER_RETRY_BASE_DELAY_SECONDS`, doubles each time, follows a longer `Retry-After` header, and never passes `OPENROUTER_RETRY_MAX_DELAY_SECONDS`. Every other failure is raised at once. An `error` object inside an HTTP 200 is treated as the error it describes. That includes HTTP 402, out of credits (`ModelCreditsError`): one attempt, and since SAV-47 nothing above the transport retries it either (see the speech-to-text table and record 0012).
 4. **Errors and logs carry no content.** An error names the operation, the model, the HTTP status and the provider's short error label (for example `rate_limit_exceeded`). It never quotes a request, a response or the provider's own message, because a provider can quote its input back. Logs hold the same fields plus the attempt number and the elapsed time. Captions, transcripts, messages and media are also left out of the `repr` of every value type.
 5. **Model settings are their own class, `ModelSettings`,** read with `get_model_settings()`. The health endpoint and the migrations call no model, so they don't need an API key to start. Like `Settings`, no field has a default. Both endpoint URLs must be `https`, because the key travels in a header.
 6. **Decisions use their own endpoint and contract** (`OPENROUTER_DECISIONS_URL`, not chat completions). A question the model refused, left out or answered unusably comes back as `Unanswered` for that question only; the other answers of the call stay valid.
@@ -28,16 +28,22 @@ Every model call goes through OpenRouter with one key, and every model sits behi
 
 `FallbackTranscriber` asks the default model, then the fallback model when the default fails or returns no words. The transcript's `attempts` lists every model that was asked, with `text`, `empty` or `error`.
 
+**Out of credits comes first** (SAV-47). An HTTP 402 from either model is raised as **`ModelCreditsError`** itself, before any row below applies: the account is empty for every model, so asking another one can't help.
+
 | Default model | Fallback model | What `transcribe` does |
 |---|---|---|
+| 402 | not asked | raises **`ModelCreditsError`** (one call in all) |
+| error or no words | 402 | raises **`ModelCreditsError`**; it is never wrapped in `TranscriptionFailedError` and never turned into the default's empty transcript |
 | words | not asked | returns the default's transcript, with its language and timestamps |
-| error or no words | words | returns the fallback's transcript |
+| other error or no words | words | returns the fallback's transcript |
 | no words | no words | returns an **empty transcript** (both attempts `empty`) |
-| no words | error | returns the default's **empty transcript**; the second attempt is `error` |
-| error | error | raises **`TranscriptionFailedError`** with both attempts |
+| no words | other error | returns the default's **empty transcript**; the second attempt is `error` |
+| other error | other error | raises **`TranscriptionFailedError`** with both attempts |
+
+"Other error" is any `ModelError` except `ModelCreditsError`.
 
 - Language, duration, word timestamps and segment timestamps are `None` when the answering model did not return them. That is the case for the fallback model. `None` means "not available"; nothing is filled in.
-- "No words, then an error" returns the empty transcript instead of failing. Reels with only music are common, and a fallback outage should not fail every one of them. The failed second attempt is visible in `attempts`, so SAV-14 can still decide to try again.
+- "No words, then an error" returns the empty transcript instead of failing. Reels with only music are common, and a fallback outage should not fail every one of them. The failed second attempt is visible in `attempts`, so the pipeline can tell it from silence. The pipeline (record 0012, as changed by SAV-47) treats it, like `TranscriptionFailedError`, as a **failed transcription**: the `transcribe` step is recorded as `failed` and the item is saved without a transcript. Only a successful empty or near-empty answer counts as no speech.
 - What counts as "nearly empty" stays SAV-14's setting. The client only knows "no words at all".
 
 ### The provider that serves DeepSeek
@@ -157,7 +163,7 @@ For SAV-10, `tests/fixtures/openrouter/` held only responses **written by hand**
 
 ## Consequences
 
-- **SAV-14 (pipeline)** takes `ModelClients` from `build_model_clients()`, or the fakes in `app/models/fakes.py` in its tests. It reads `Transcript.is_empty` and `attempts` for speech routing, catches `TranscriptionFailedError` for failures, and owns the "nearly empty" rule and the audio-track check.
+- **SAV-14 (pipeline)** takes `ModelClients` from `build_model_clients()`, or the fakes in `app/models/fakes.py` in its tests. It reads `Transcript.is_empty` and `attempts` for speech routing, catches `TranscriptionFailedError` for failures, and owns the "nearly empty" rule and the audio-track check. Since SAV-47 a failed transcription is recorded on its step and the save continues without a transcript, while `ModelCreditsError` from any model fails the item on the run it happens in, with no item retry (record 0012).
 - **SAV-17 (response agent)** uses `text_generator` with tools. A reply's `tool_calls` carry parsed arguments; tool results go back as `tool` messages.
 - **The Compose `api` service does not receive the model variables yet,** because the API calls no model. The ticket that starts a worker or wires a model into the API adds them to `docker-compose.yml`.
 - **Changing the pinned provider** means changing both `TEXT_MODEL_PROVIDER` and `TEXT_MODEL_PROVIDER_NAME`, and recording the new provider's serving-region evidence here. Where a provider serves from can change; re-check it when the pin or the model changes.

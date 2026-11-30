@@ -432,6 +432,7 @@ Savely/
       openrouter/
         transport.py        # shared HTTP transport: key, timeouts, retries, error mapping
         routing.py          # which provider served a reply, from OpenRouter's routing metadata
+        catalog.py          # the dated model id a configured id links to, from its model record (record 0010)
         wire.py             # JSON helpers shared by the clients
       clients/
         decision.py         # Gemini Decision 1 client
@@ -515,7 +516,7 @@ Savely/
   scripts/run_normalization_evals.py  # scores filter normalization on those cases
   tests/
     fixtures/webhooks/      # real (anonymized) webhook payloads
-    fixtures/openrouter/    # model responses written from the provider's documentation
+    fixtures/openrouter/    # model responses written from the provider's documentation; dated_model/ is recorded (record 0010)
     live/                   # opt-in smoke tests that call the real models
     pipeline/, agent/, …    # tests in folders that mirror app/; the pipeline runs on fake models
   docker/postgres/          # Postgres 16 image with PostGIS + pgvector
