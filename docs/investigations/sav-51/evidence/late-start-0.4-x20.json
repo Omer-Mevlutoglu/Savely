@@ -1,0 +1,30 @@
+{
+ "mode": "late-start",
+ "delay": 0.4,
+ "runs": 20,
+ "outcomes": {
+  "TimeoutError": 20
+ },
+ "deadline_during_cleanup": 20,
+ "returncodes": [
+  "-9"
+ ],
+ "trap_set_before_sigterm": 20,
+ "child_ready_before_sigterm": 0,
+ "sigkill_sent": 20,
+ "alive_after": 0,
+ "not_reaped": 0,
+ "spawn_seconds_median_max": [
+  0.0037428124342113733,
+  0.0069471660535782576
+ ],
+ "trap_seconds_median_max": [
+  0.20154976844787598,
+  0.30291223526000977
+ ],
+ "ready_seconds_median_max": [
+  0.6473975623957813,
+  0.736407000105828
+ ],
+ "elapsed_max": 1.1125782909803092
+}

@@ -1,0 +1,20 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.12.15, pytest-9.2.0, pluggy-1.7.0 -- <worktrees>/sav-51-media-timeout-investigation/.venv/bin/python
+rootdir: <worktrees>/sav-51-media-timeout-investigation
+configfile: pyproject.toml
+plugins: anyio-4.16.0, asyncio-1.5.0
+asyncio: mode=Mode.AUTO, debug=False, asyncio_default_fixture_loop_scope=function, asyncio_default_test_loop_scope=function
+collecting ... collected 12 items / 7 deselected / 5 selected
+
+.sav51-scratch/tests/pipeline/media/test_media.py::test_a_run_cancelled_by_its_deadline_leaves_no_live_tool[terminates] PASSED [ 20%]
+.sav51-scratch/tests/pipeline/media/test_media.py::test_a_run_cancelled_by_its_deadline_leaves_no_live_tool[needs-kill] PASSED [ 40%]
+.sav51-scratch/tests/pipeline/media/test_media.py::test_a_cancelled_task_stops_the_tool_and_stays_cancelled PASSED [ 60%]
+.sav51-scratch/tests/pipeline/media/test_media.py::test_a_run_past_the_tool_timeout_stops_the_tool PASSED [ 80%]
+.sav51-scratch/tests/pipeline/media/test_media.py::test_a_cancellation_during_timeout_cleanup_still_kills_and_reaps_the_tool PASSED [100%]
+
+SAV51-STARTUP-DELAY 1.5
+SAV51-DELAYED pid 65767: gone before SIGCONT
+SAV51-DELAYED pid 65770: gone before SIGCONT
+SAV51-DELAYED pid 65777: continued after 1.501 s
+SAV51-DELAYED pid 65780: gone before SIGCONT
+======================= 5 passed, 7 deselected in 14.24s =======================

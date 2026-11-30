@@ -1,0 +1,15 @@
+....                                                                     [100%]
+============================== slowest durations ===============================
+3.69s call     tests/pipeline/test_worker_deadline.py::test_a_job_arq_gave_up_on_is_requeued_by_a_later_sweep_and_resumes
+3.25s call     tests/pipeline/test_worker_deadline.py::test_a_last_try_that_cannot_write_failed_is_repaired_by_a_later_sweep
+3.09s call     tests/pipeline/test_worker_deadline.py::test_a_start_stalled_by_the_owners_lock_is_retried_before_arq_cancels_it
+2.10s call     tests/pipeline/test_worker_deadline.py::test_a_delayed_start_then_a_slow_step_shares_one_deadline
+0.65s setup    tests/pipeline/test_worker_deadline.py::test_a_start_stalled_by_the_owners_lock_is_retried_before_arq_cancels_it
+0.05s teardown tests/pipeline/test_worker_deadline.py::test_a_job_arq_gave_up_on_is_requeued_by_a_later_sweep_and_resumes
+0.02s teardown tests/pipeline/test_worker_deadline.py::test_a_delayed_start_then_a_slow_step_shares_one_deadline
+0.02s setup    tests/pipeline/test_worker_deadline.py::test_a_last_try_that_cannot_write_failed_is_repaired_by_a_later_sweep
+0.02s teardown tests/pipeline/test_worker_deadline.py::test_a_start_stalled_by_the_owners_lock_is_retried_before_arq_cancels_it
+0.02s setup    tests/pipeline/test_worker_deadline.py::test_a_delayed_start_then_a_slow_step_shares_one_deadline
+0.02s setup    tests/pipeline/test_worker_deadline.py::test_a_job_arq_gave_up_on_is_requeued_by_a_later_sweep_and_resumes
+0.01s teardown tests/pipeline/test_worker_deadline.py::test_a_last_try_that_cannot_write_failed_is_repaired_by_a_later_sweep
+4 passed in 12.96s

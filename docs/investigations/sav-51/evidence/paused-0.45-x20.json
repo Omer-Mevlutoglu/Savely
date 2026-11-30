@@ -1,0 +1,24 @@
+{
+ "mode": "paused",
+ "delay": 0.45,
+ "runs": 20,
+ "outcomes": {
+  "MediaToolError: slow_tool took longer than 0.3 s": 20
+ },
+ "deadline_during_cleanup": 0,
+ "returncodes": [
+  "-15"
+ ],
+ "trap_set_before_sigterm": 0,
+ "child_ready_before_sigterm": 0,
+ "sigkill_sent": 0,
+ "alive_after": 0,
+ "not_reaped": 0,
+ "spawn_seconds_median_max": [
+  0.004560729023069143,
+  0.016625666990876198
+ ],
+ "trap_seconds_median_max": null,
+ "ready_seconds_median_max": null,
+ "elapsed_max": 0.31915804208256304
+}

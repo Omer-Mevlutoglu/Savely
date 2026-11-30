@@ -1,0 +1,67 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.12.15, pytest-9.2.0, pluggy-1.7.0 -- <worktrees>/sav-51-media-timeout-investigation/.venv/bin/python
+rootdir: <worktrees>/sav-51-media-timeout-investigation
+configfile: pyproject.toml
+plugins: anyio-4.16.0, asyncio-1.5.0
+asyncio: mode=Mode.AUTO, debug=False, asyncio_default_fixture_loop_scope=function, asyncio_default_test_loop_scope=function
+collecting ... collected 12 items / 7 deselected / 5 selected
+
+.sav51-scratch/tests/pipeline/media/test_media.py::test_a_run_cancelled_by_its_deadline_leaves_no_live_tool[terminates] PASSED [ 20%]
+.sav51-scratch/tests/pipeline/media/test_media.py::test_a_run_cancelled_by_its_deadline_leaves_no_live_tool[needs-kill] PASSED [ 40%]
+.sav51-scratch/tests/pipeline/media/test_media.py::test_a_cancelled_task_stops_the_tool_and_stays_cancelled PASSED [ 60%]
+.sav51-scratch/tests/pipeline/media/test_media.py::test_a_run_past_the_tool_timeout_stops_the_tool PASSED [ 80%]
+.sav51-scratch/tests/pipeline/media/test_media.py::test_a_cancellation_during_timeout_cleanup_still_kills_and_reaps_the_tool FAILED [100%]
+
+=================================== FAILURES ===================================
+__ test_a_cancellation_during_timeout_cleanup_still_kills_and_reaps_the_tool ___
+
+tmp_path = PosixPath('<tmp>/multica-claude-warm-1443153229/tmp/pytest-of-<user>/pytest-12/test_a_cancellation_during_tim0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10af2c590>
+
+    async def test_a_cancellation_during_timeout_cleanup_still_kills_and_reaps_the_tool(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The tool times out at 0.3 s; while it is being stopped (SIGTERM, refused, then
+        # a wait of up to 0.8 s before SIGKILL), the run's deadline cancels at 0.5 s.
+        program, pid_file, marker = slow_tool(tmp_path, ignore_terminate=True)
+        tools = FfmpegMediaTools(
+            ffmpeg_path=str(program),
+            ffprobe_path=str(program),
+            timeout_seconds=0.3,
+            stop_timeout_seconds=0.8,
+        )
+        children = started_tools(monkeypatch)
+        started = time.monotonic()
+    
+        with pytest.raises(TimeoutError) as raised, refusing_sigterm():
+            async with asyncio.timeout(DEADLINE_SECONDS):
+                await tools.probe(tmp_path / "clip.mp4")
+    
+        elapsed = time.monotonic() - started
+        # The deadline's cancellation came while the timed-out tool was being stopped:
+        # it was raised again from inside the tool timeout's handler.
+        assert isinstance(raised.value.__cause__, asyncio.CancelledError)
+        assert isinstance(raised.value.__cause__.__context__, TimeoutError)
+>       assert_stopped_and_reaped(children, pid_file, by=signal.SIGKILL)
+
+.sav51-scratch/tests/pipeline/media/test_media.py:319: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+children = [<Process 65912>]
+pid_file = PosixPath('<tmp>/multica-claude-warm-1443153229/tmp/pytest-of-<user>/pytest-12/test_a_cancellation_during_tim0/tool.pid')
+by = <Signals.SIGKILL: 9>
+
+    def assert_stopped_and_reaped(
+        children: list[asyncio.subprocess.Process], pid_file: Path, by: signal.Signals
+    ) -> None:
+        """The one child was ended by `by`, is gone and reaped, and was the tool that ran."""
+        [child] = children
+>       assert child.returncode == -by
+E       assert None == -<Signals.SIGKILL: 9>
+E        +  where None = <Process 65912>.returncode
+
+.sav51-scratch/tests/pipeline/media/test_media.py:232: AssertionError
+SAV51-MUTANT no-shield
+=========================== short test summary info ============================
+FAILED .sav51-scratch/tests/pipeline/media/test_media.py::test_a_cancellation_during_timeout_cleanup_still_kills_and_reaps_the_tool
+================== 1 failed, 4 passed, 7 deselected in 9.37s ===================
