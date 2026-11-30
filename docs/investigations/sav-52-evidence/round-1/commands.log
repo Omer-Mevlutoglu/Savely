@@ -1,0 +1,70 @@
+2026-11-29T17:36:48Z start step 1a at 582d0ebbc4aeb97749891d00369eb566edc25835: .venv/bin/python -m scripts.investigations.sav52_vector_recall --json docs/investigations/sav-52-evidence/round-1/experiment-2000-neighbours-100-later.json > docs/investigations/sav-52-evidence/round-1/experiment-2000-neighbours-100-later.md 2> docs/investigations/sav-52-evidence/round-1/experiment-2000-neighbours-100-later.stderr.txt
+2026-11-29T17:37:13Z end step 1a exit=0
+2026-11-29T17:37:13Z start step 1b at 582d0ebbc4aeb97749891d00369eb566edc25835: .venv/bin/python -m scripts.investigations.sav52_vector_recall --scenario vacuumed-in-use-then-more-dead --later-neighbours 40 --json docs/investigations/sav-52-evidence/round-1/experiment-2000-neighbours-40-later.json > docs/investigations/sav-52-evidence/round-1/experiment-2000-neighbours-40-later.md 2> docs/investigations/sav-52-evidence/round-1/experiment-2000-neighbours-40-later.stderr.txt
+2026-11-29T17:37:20Z end step 1b exit=0
+2026-11-29T17:37:29Z start step 2 run 1 at 582d0ebbc4aeb97749891d00369eb566edc25835: .venv/bin/python -m pytest -p no:cacheprovider -p scripts.investigations.sav52_pytest_probe --sav52-log docs/investigations/sav-52-evidence/round-1/alone-probe.jsonl tests/db/test_db_schema.py::test_items_are_ranked_by_embedding_similarity > docs/investigations/sav-52-evidence/round-1/alone-run-1.log 2>&1
+2026-11-29T17:37:30Z end step 2 run 1 exit=0
+2026-11-29T17:37:31Z start step 2 run 2 at 582d0ebbc4aeb97749891d00369eb566edc25835: .venv/bin/python -m pytest -p no:cacheprovider -p scripts.investigations.sav52_pytest_probe --sav52-log docs/investigations/sav-52-evidence/round-1/alone-probe.jsonl tests/db/test_db_schema.py::test_items_are_ranked_by_embedding_similarity > docs/investigations/sav-52-evidence/round-1/alone-run-2.log 2>&1
+2026-11-29T17:37:32Z end step 2 run 2 exit=0
+2026-11-29T17:37:32Z start step 2 run 3 at 582d0ebbc4aeb97749891d00369eb566edc25835: .venv/bin/python -m pytest -p no:cacheprovider -p scripts.investigations.sav52_pytest_probe --sav52-log docs/investigations/sav-52-evidence/round-1/alone-probe.jsonl tests/db/test_db_schema.py::test_items_are_ranked_by_embedding_similarity > docs/investigations/sav-52-evidence/round-1/alone-run-3.log 2>&1
+2026-11-29T17:37:33Z end step 2 run 3 exit=0
+2026-11-29T17:37:43Z step 3 setup: docker exec "$DB_CONTAINER" psql -U savely -d postgres -c "ALTER SYSTEM SET log_autovacuum_min_duration = 0" -c "SELECT pg_reload_conf()"
+ALTER SYSTEM
+ pg_reload_conf 
+----------------
+ t
+(1 row)
+
+LOG_SINCE=2026-11-29T17:37:43Z
+2026-11-29T17:37:43Z start step 3 none-01 at 582d0ebbc4aeb97749891d00369eb566edc25835: .venv/bin/python -m pytest -p no:cacheprovider -p scripts.investigations.sav52_pytest_probe --sav52-log docs/investigations/sav-52-evidence/round-1/suite-probe.jsonl --sav52-before none tests/adapters tests/agent tests/api tests/config tests/db -q > docs/investigations/sav-52-evidence/round-1/suite-run-none-01.log 2>&1
+2026-11-29T17:38:12Z end step 3 none-01 exit=0
+2026-11-29T17:38:12Z start step 3 none-02 at 582d0ebbc4aeb97749891d00369eb566edc25835: .venv/bin/python -m pytest -p no:cacheprovider -p scripts.investigations.sav52_pytest_probe --sav52-log docs/investigations/sav-52-evidence/round-1/suite-probe.jsonl --sav52-before none tests/adapters tests/agent tests/api tests/config tests/db -q > docs/investigations/sav-52-evidence/round-1/suite-run-none-02.log 2>&1
+2026-11-29T17:38:43Z end step 3 none-02 exit=0
+2026-11-29T17:38:43Z start step 3 none-03 at 582d0ebbc4aeb97749891d00369eb566edc25835: .venv/bin/python -m pytest -p no:cacheprovider -p scripts.investigations.sav52_pytest_probe --sav52-log docs/investigations/sav-52-evidence/round-1/suite-probe.jsonl --sav52-before none tests/adapters tests/agent tests/api tests/config tests/db -q > docs/investigations/sav-52-evidence/round-1/suite-run-none-03.log 2>&1
+2026-11-29T17:39:17Z end step 3 none-03 exit=0
+2026-11-29T17:39:17Z start step 3 none-04 at 582d0ebbc4aeb97749891d00369eb566edc25835: .venv/bin/python -m pytest -p no:cacheprovider -p scripts.investigations.sav52_pytest_probe --sav52-log docs/investigations/sav-52-evidence/round-1/suite-probe.jsonl --sav52-before none tests/adapters tests/agent tests/api tests/config tests/db -q > docs/investigations/sav-52-evidence/round-1/suite-run-none-04.log 2>&1
+2026-11-29T17:39:50Z end step 3 none-04 exit=0
+2026-11-29T17:39:50Z start step 3 none-05 at 582d0ebbc4aeb97749891d00369eb566edc25835: .venv/bin/python -m pytest -p no:cacheprovider -p scripts.investigations.sav52_pytest_probe --sav52-log docs/investigations/sav-52-evidence/round-1/suite-probe.jsonl --sav52-before none tests/adapters tests/agent tests/api tests/config tests/db -q > docs/investigations/sav-52-evidence/round-1/suite-run-none-05.log 2>&1
+2026-11-29T17:40:20Z end step 3 none-05 exit=0
+2026-11-29T17:40:20Z start step 3 none-06 at 582d0ebbc4aeb97749891d00369eb566edc25835: .venv/bin/python -m pytest -p no:cacheprovider -p scripts.investigations.sav52_pytest_probe --sav52-log docs/investigations/sav-52-evidence/round-1/suite-probe.jsonl --sav52-before none tests/adapters tests/agent tests/api tests/config tests/db -q > docs/investigations/sav-52-evidence/round-1/suite-run-none-06.log 2>&1
+2026-11-29T17:40:52Z end step 3 none-06 exit=0
+2026-11-29T17:40:52Z start step 3 none-07 at 582d0ebbc4aeb97749891d00369eb566edc25835: .venv/bin/python -m pytest -p no:cacheprovider -p scripts.investigations.sav52_pytest_probe --sav52-log docs/investigations/sav-52-evidence/round-1/suite-probe.jsonl --sav52-before none tests/adapters tests/agent tests/api tests/config tests/db -q > docs/investigations/sav-52-evidence/round-1/suite-run-none-07.log 2>&1
+2026-11-29T17:41:25Z end step 3 none-07 exit=1
+2026-11-29T17:41:25Z start step 3 none-08 at 582d0ebbc4aeb97749891d00369eb566edc25835: .venv/bin/python -m pytest -p no:cacheprovider -p scripts.investigations.sav52_pytest_probe --sav52-log docs/investigations/sav-52-evidence/round-1/suite-probe.jsonl --sav52-before none tests/adapters tests/agent tests/api tests/config tests/db -q > docs/investigations/sav-52-evidence/round-1/suite-run-none-08.log 2>&1
+2026-11-29T17:42:04Z end step 3 none-08 exit=0
+2026-11-29T17:42:12Z start step 3 none-09 at 582d0ebbc4aeb97749891d00369eb566edc25835: .venv/bin/python -m pytest -p no:cacheprovider -p scripts.investigations.sav52_pytest_probe --sav52-log docs/investigations/sav-52-evidence/round-1/suite-probe.jsonl --sav52-before none tests/adapters tests/agent tests/api tests/config tests/db -q > docs/investigations/sav-52-evidence/round-1/suite-run-none-09.log 2>&1
+2026-11-29T17:42:51Z end step 3 none-09 exit=0
+2026-11-29T17:42:51Z start step 3 none-10 at 582d0ebbc4aeb97749891d00369eb566edc25835: .venv/bin/python -m pytest -p no:cacheprovider -p scripts.investigations.sav52_pytest_probe --sav52-log docs/investigations/sav-52-evidence/round-1/suite-probe.jsonl --sav52-before none tests/adapters tests/agent tests/api tests/config tests/db -q > docs/investigations/sav-52-evidence/round-1/suite-run-none-10.log 2>&1
+2026-11-29T17:43:31Z end step 3 none-10 exit=1
+2026-11-29T17:43:31Z start step 3 vacuum-1 at 582d0ebbc4aeb97749891d00369eb566edc25835: .venv/bin/python -m pytest -p no:cacheprovider -p scripts.investigations.sav52_pytest_probe --sav52-log docs/investigations/sav-52-evidence/round-1/suite-probe.jsonl --sav52-before vacuum tests/adapters tests/agent tests/api tests/config tests/db -q > docs/investigations/sav-52-evidence/round-1/suite-run-vacuum-1.log 2>&1
+2026-11-29T17:44:09Z end step 3 vacuum-1 exit=0
+2026-11-29T17:44:09Z start step 3 vacuum-2 at 582d0ebbc4aeb97749891d00369eb566edc25835: .venv/bin/python -m pytest -p no:cacheprovider -p scripts.investigations.sav52_pytest_probe --sav52-log docs/investigations/sav-52-evidence/round-1/suite-probe.jsonl --sav52-before vacuum tests/adapters tests/agent tests/api tests/config tests/db -q > docs/investigations/sav-52-evidence/round-1/suite-run-vacuum-2.log 2>&1
+2026-11-29T17:44:48Z end step 3 vacuum-2 exit=0
+2026-11-29T17:44:48Z start step 3 analyze-1 at 582d0ebbc4aeb97749891d00369eb566edc25835: .venv/bin/python -m pytest -p no:cacheprovider -p scripts.investigations.sav52_pytest_probe --sav52-log docs/investigations/sav-52-evidence/round-1/suite-probe.jsonl --sav52-before analyze tests/adapters tests/agent tests/api tests/config tests/db -q > docs/investigations/sav-52-evidence/round-1/suite-run-analyze-1.log 2>&1
+2026-11-29T17:45:27Z end step 3 analyze-1 exit=0
+2026-11-29T17:45:28Z start step 3 vacuum-in-use-1 at 582d0ebbc4aeb97749891d00369eb566edc25835: .venv/bin/python -m pytest -p no:cacheprovider -p scripts.investigations.sav52_pytest_probe --sav52-log docs/investigations/sav-52-evidence/round-1/suite-probe.jsonl --sav52-before vacuum-in-use tests/adapters tests/agent tests/api tests/config tests/db -q > docs/investigations/sav-52-evidence/round-1/suite-run-vacuum-in-use-1.log 2>&1
+2026-11-29T17:46:15Z end step 3 vacuum-in-use-1 exit=1
+2026-11-29T17:46:15Z step 3 log capture: docker logs --since "$(cat $OUT/log-since.txt)" "$DB_CONTAINER" > "$OUT/postgres-log.txt" 2>&1
+2026-11-29T17:46:15Z step 3 reset: docker exec "$DB_CONTAINER" psql -U savely -d postgres -c "ALTER SYSTEM RESET log_autovacuum_min_duration" -c "SELECT pg_reload_conf()"
+ALTER SYSTEM
+ pg_reload_conf 
+----------------
+ t
+(1 row)
+
+2026-11-29T17:46:43Z step 4 setup (plugin copied from 582d0ebbc4aeb97749891d00369eb566edc25835 to a temporary directory): git -C "$MAIN" worktree add --detach "$SAV50" ee469d92cbafeb50626056b2bb1d1594cd2a05d7
+Preparing worktree (detached HEAD ee469d9)
+HEAD is now at ee469d9 docs: mark ADR 0010's unverified claims as SAV-10 history
+2026-11-29T17:46:43Z start step 4 run 1: (cd "$SAV50" && PYTHONPATH="$PLUGIN_DIR" "$HERE/.venv/bin/python" -m pytest -p no:cacheprovider -p sav52_pytest_probe --sav52-log "$HERE/$OUT/suite-probe-sav50-head.jsonl" tests/adapters tests/agent tests/api tests/config tests/db -q) > "$OUT/suite-run-sav50-head-$run.log" 2>&1
+2026-11-29T17:47:24Z end step 4 run 1 exit=0
+2026-11-29T17:47:24Z start step 4 run 2: (cd "$SAV50" && PYTHONPATH="$PLUGIN_DIR" "$HERE/.venv/bin/python" -m pytest -p no:cacheprovider -p sav52_pytest_probe --sav52-log "$HERE/$OUT/suite-probe-sav50-head.jsonl" tests/adapters tests/agent tests/api tests/config tests/db -q) > "$OUT/suite-run-sav50-head-$run.log" 2>&1
+2026-11-29T17:48:04Z end step 4 run 2 exit=0
+2026-11-29T17:48:04Z start step 4 run 3: (cd "$SAV50" && PYTHONPATH="$PLUGIN_DIR" "$HERE/.venv/bin/python" -m pytest -p no:cacheprovider -p sav52_pytest_probe --sav52-log "$HERE/$OUT/suite-probe-sav50-head.jsonl" tests/adapters tests/agent tests/api tests/config tests/db -q) > "$OUT/suite-run-sav50-head-$run.log" 2>&1
+2026-11-29T17:48:44Z end step 4 run 3 exit=0
+2026-11-29T17:48:44Z start step 4 run 4: (cd "$SAV50" && PYTHONPATH="$PLUGIN_DIR" "$HERE/.venv/bin/python" -m pytest -p no:cacheprovider -p sav52_pytest_probe --sav52-log "$HERE/$OUT/suite-probe-sav50-head.jsonl" tests/adapters tests/agent tests/api tests/config tests/db -q) > "$OUT/suite-run-sav50-head-$run.log" 2>&1
+2026-11-29T17:49:25Z end step 4 run 4 exit=0
+2026-11-29T17:49:25Z step 4 cleanup: git -C "$MAIN" worktree remove "$SAV50" && rm -r "$PLUGIN_DIR"
+2026-11-29T17:50:21Z start step 5 at 582d0ebbc4aeb97749891d00369eb566edc25835 (worktree changes: round-1 outputs only): .venv/bin/python -m pytest -p no:cacheprovider > docs/investigations/sav-52-evidence/round-1/full-suite.log 2>&1
+2026-11-29T17:52:09Z end step 5 exit=1 load={ 3.44 3.63 4.19 }
+2026-11-29T17:52:19Z step 6 cleanup: docker compose --env-file /dev/null -p "$COMPOSE_PROJECT" stop
+2026-11-29T17:52:19Z slot released: own Compose project stopped, temporary SAV-50 worktree removed, no SAV-52 runner left

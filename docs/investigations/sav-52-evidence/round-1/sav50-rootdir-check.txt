@@ -1,0 +1,4 @@
+cwd: /Users/muhammederbay/Documents/Work/Personal_projects/SavedAgents-worktrees/sav-52-probe-sav50-head
+log file exists (runs 2-4): rootdir=/Users/muhammederbay/Documents/Work/Personal_projects/SavedAgents-worktrees/sav-52-vector-ranking-investigation inifile=/Users/muhammederbay/Documents/Work/Personal_projects/SavedAgents-worktrees/sav-52-vector-ranking-investigation/pyproject.toml
+log file missing (run 1): rootdir=/Users/muhammederbay/Documents/Work/Personal_projects/SavedAgents-worktrees/sav-52-probe-sav50-head inifile=/Users/muhammederbay/Documents/Work/Personal_projects/SavedAgents-worktrees/sav-52-probe-sav50-head/pyproject.toml
+app imported from: /Users/muhammederbay/Documents/Work/Personal_projects/SavedAgents-worktrees/sav-52-probe-sav50-head/app/__init__.py

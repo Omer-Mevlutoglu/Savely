@@ -1,0 +1,14 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.12.15, pytest-9.2.0, pluggy-1.7.0 -- /Users/muhammederbay/Documents/Work/Personal_projects/SavedAgents-worktrees/sav-52-vector-ranking-investigation/.venv/bin/python
+rootdir: /Users/muhammederbay/Documents/Work/Personal_projects/SavedAgents-worktrees/sav-52-vector-ranking-investigation
+configfile: pyproject.toml
+plugins: anyio-4.16.0, asyncio-1.5.0
+asyncio: mode=Mode.AUTO, debug=False, asyncio_default_fixture_loop_scope=function, asyncio_default_test_loop_scope=function
+collecting ... collected 4 items
+
+tests/db/test_db_schema.py::test_items_are_ranked_by_embedding_similarity PASSED [ 25%]
+tests/db/test_db_schema.py::test_ranking_keeps_the_users_saves_among_nearer_saves_of_other_users PASSED [ 50%]
+tests/agent/search/test_retrieval.py::test_vector_ranking_is_exact_and_never_returns_another_users_saves[as-planned] PASSED [ 75%]
+tests/agent/search/test_retrieval.py::test_vector_ranking_is_exact_and_never_returns_another_users_saves[pushed-to-vector-index] PASSED [100%]
+
+============================== 4 passed in 2.02s ===============================

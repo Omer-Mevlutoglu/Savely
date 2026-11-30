@@ -1,0 +1,28 @@
+round 1 environment, recorded 2026-11-29T17:36:25Z
+git head: 582d0ebbc4aeb97749891d00369eb566edc25835
+git status: ?? docs/investigations/sav-52-evidence/round-1/ 
+base: 2b3e84c7575072b6c0f1d573167d231b85d40efd
+ProductName:		macOS ProductVersion:		27.0.1 BuildVersion:		26A434 
+cpu: Apple M3, cores 8, memory 24 GiB
+Docker version 29.8.2, build 7fc2dff
+Python 3.12.15
+pytest 9.2.0
+sqlalchemy 2.1.9 asyncpg 0.32.0 pytest-asyncio 1.5.0
+PostgreSQL 16.16 (Debian 16.16-1.pgdg12+1) on aarch64-unknown-linux-gnu, compiled by gcc (Debian 12.2.0-14+deb12u1) 12.2.0, 64-bit
+on
+1min
+10min
+postgis|3.7.0
+vector|0.8.7
+compose project: savedagent-sav-52-vector-ranking-investigation (db 127.0.0.1:55452, redis 127.0.0.1:56452), dummy credentials, --env-file /dev/null; .env present in worktree: 0
+other containers:
+savedagent-sav-52-vector-ranking-investigation-redis-1 Up 6 seconds (healthy)
+savedagent-sav-52-vector-ranking-investigation-db-1 Up 6 seconds (healthy)
+instgram_filter_agent-worker-1 Up 3 days
+instgram_filter_agent-chat_worker-1 Up 3 days
+instgram_filter_agent-api-1 Up 3 days (healthy)
+instgram_filter_agent-db-1 Up 3 days (healthy)
+instgram_filter_agent-redis-1 Up 5 days (healthy)
+multica-frontend-1 Up 2 weeks
+multica-backend-1 Up 2 weeks
+multica-postgres-1 Up 2 weeks (healthy)

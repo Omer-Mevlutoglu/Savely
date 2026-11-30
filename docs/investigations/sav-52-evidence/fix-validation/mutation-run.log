@@ -1,0 +1,101 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.12.15, pytest-9.2.0, pluggy-1.7.0 -- /Users/muhammederbay/Documents/Work/Personal_projects/SavedAgents-worktrees/sav-52-vector-ranking-investigation/.venv/bin/python
+rootdir: /Users/muhammederbay/Documents/Work/Personal_projects/SavedAgents-worktrees/sav-52-fix-check
+configfile: pyproject.toml
+plugins: anyio-4.16.0, asyncio-1.5.0
+asyncio: mode=Mode.AUTO, debug=False, asyncio_default_fixture_loop_scope=function, asyncio_default_test_loop_scope=function
+collecting ... collected 2 items
+
+tests/agent/search/test_retrieval.py::test_vector_ranking_is_exact_and_never_returns_another_users_saves[as-planned] PASSED [ 50%]
+tests/agent/search/test_retrieval.py::test_vector_ranking_is_exact_and_never_returns_another_users_saves[pushed-to-vector-index] FAILED [100%]
+
+=================================== FAILURES ===================================
+_ test_vector_ranking_is_exact_and_never_returns_another_users_saves[pushed-to-vector-index] _
+
+db_session = <sqlalchemy.ext.asyncio.session.AsyncSession object at 0x10d629af0>
+planner = 'pushed-to-vector-index'
+
+    @pytest.mark.parametrize("planner", ["as-planned", "pushed-to-vector-index"])
+    async def test_vector_ranking_is_exact_and_never_returns_another_users_saves(
+        db_session: AsyncSession, planner: str
+    ) -> None:
+        """Guards record 0014's exact ranking, whichever plan Postgres would like to use.
+    
+        Other users' saves are nearer to the query than any of the user's own. The
+        HNSW index picks its candidates before the user filter, so a ranking it could
+        serve would lose the user's saves. Search's tie-breakers keep it exact.
+        """
+        user, own, neighbour_ids = await _seed_saves_among_neighbours(db_session)
+        if planner == "pushed-to-vector-index":
+            for setting in PUSH_PLANNER_TO_VECTOR_INDEX:
+                await db_session.execute(text(setting))
+        settings = retrieval_settings()
+        retriever = build_retriever(
+            embedder=MappedEmbedder(axes={RANKED_TEXT: RANKED_AXIS}), settings=settings
+        )
+    
+        result = await retriever.search(db_session, SearchQuery(user_id=user.id, text=RANKED_TEXT))
+    
+>       assert ids(result) == [item.id for item in own[: settings.search_max_results]]
+E       AssertionError: assert [] == [UUID('627b9a5c-b4e0-49ef-9ae1-0f6ff3b44566'), UUID('52c38924-25ae-4cfa-88a8-a51cd6b23b8d'), UUID('ae826e0f-79bf-4d09-9fe9-5eabebb23eec'), UUID('7fb34ae4-3b33-42c6-9fac-815d7c86af5b'), UUID('c853c3cf-9e52-482f-bec7-007771c37a70'), UUID('19ed17be-79cf-4152-9092-d7f3e0ed5977'), UUID('0ea3d920-4b92-4c3b-ae97-1c0b862099d0'), UUID('92dc65ca-3f5e-46b9-81bb-dae1eccd6fdd'), UUID('a60ccd49-9c78-40ac-9c94-ba72b59dc219'), UUID('23d77d94-fd2b-4b82-be4f-7aa6132e5296'), UUID('3c49b494-93cd-4285-8397-e97ba06d0556'), UUID('b302d502-9048-43a5-9764-b93b8de7f8aa'), UUID('b70de371-9922-4e05-b2b9-43990db4d8f7'), UUID('3cece440-0cb7-4808-89ae-5ff97505154f'), UUID('c9307045-85d2-454e-81de-5142d6ffd3a8'), UUID('918b209b-77c1-47b8-90f1-5ef8d7a9fb6c'), UUID('dd73b522-dc52-45b5-b4bd-bf9d3ca7ffa0'), UUID('da662982-aeb5-46aa-85c4-eb113719114f'), UUID('3c4918aa-d9bb-41a3-8138-279926ac515f'), UUID('da32387c-3207-457b-a436-460100053b61')]
+E         
+E         Right contains 20 more items, first extra item: UUID('627b9a5c-b4e0-49ef-9ae1-0f6ff3b44566')
+E         
+E         Full diff: (-: missing in left side, +: extra in left side)
+E         + []
+E         - [
+E         -     UUID('627b9a5c-b4e0-49ef-9ae1-0f6ff3b44566'),
+E         -     UUID('52c38924-25ae-4cfa-88a8-a51cd6b23b8d'),
+E         -     UUID('ae826e0f-79bf-4d09-9fe9-5eabebb23eec'),
+E         -     UUID('7fb34ae4-3b33-42c6-9fac-815d7c86af5b'),
+E         -     UUID('c853c3cf-9e52-482f-bec7-007771c37a70'),
+E         -     UUID('19ed17be-79cf-4152-9092-d7f3e0ed5977'),
+E         -     UUID('0ea3d920-4b92-4c3b-ae97-1c0b862099d0'),
+E         -     UUID('92dc65ca-3f5e-46b9-81bb-dae1eccd6fdd'),
+E         -     UUID('a60ccd49-9c78-40ac-9c94-ba72b59dc219'),
+E         -     UUID('23d77d94-fd2b-4b82-be4f-7aa6132e5296'),
+E         -     UUID('3c49b494-93cd-4285-8397-e97ba06d0556'),
+E         -     UUID('b302d502-9048-43a5-9764-b93b8de7f8aa'),
+E         -     UUID('b70de371-9922-4e05-b2b9-43990db4d8f7'),
+E         -     UUID('3cece440-0cb7-4808-89ae-5ff97505154f'),
+E         -     UUID('c9307045-85d2-454e-81de-5142d6ffd3a8'),
+E         -     UUID('918b209b-77c1-47b8-90f1-5ef8d7a9fb6c'),
+E         -     UUID('dd73b522-dc52-45b5-b4bd-bf9d3ca7ffa0'),
+E         -     UUID('da662982-aeb5-46aa-85c4-eb113719114f'),
+E         -     UUID('3c4918aa-d9bb-41a3-8138-279926ac515f'),
+E         -     UUID('da32387c-3207-457b-a436-460100053b61'),
+E         - ]
+
+tests/agent/search/test_retrieval.py:1046: AssertionError
+------------------------------ Captured log call -------------------------------
+WARNING  app.agent.search.fallback:fallback.py:71 search_fallback
+=========================== short test summary info ============================
+FAILED tests/agent/search/test_retrieval.py::test_vector_ranking_is_exact_and_never_returns_another_users_saves[pushed-to-vector-index] - AssertionError: assert [] == [UUID('627b9a5c-b4e0-49ef-9ae1-0f6ff3b44566'), UUID('52c38924-25ae-4cfa-88a8-a51cd6b23b8d'), UUID('ae826e0f-79bf-4d09-9fe9-5eabebb23eec'), UUID('7fb34ae4-3b33-42c6-9fac-815d7c86af5b'), UUID('c853c3cf-9e52-482f-bec7-007771c37a70'), UUID('19ed17be-79cf-4152-9092-d7f3e0ed5977'), UUID('0ea3d920-4b92-4c3b-ae97-1c0b862099d0'), UUID('92dc65ca-3f5e-46b9-81bb-dae1eccd6fdd'), UUID('a60ccd49-9c78-40ac-9c94-ba72b59dc219'), UUID('23d77d94-fd2b-4b82-be4f-7aa6132e5296'), UUID('3c49b494-93cd-4285-8397-e97ba06d0556'), UUID('b302d502-9048-43a5-9764-b93b8de7f8aa'), UUID('b70de371-9922-4e05-b2b9-43990db4d8f7'), UUID('3cece440-0cb7-4808-89ae-5ff97505154f'), UUID('c9307045-85d2-454e-81de-5142d6ffd3a8'), UUID('918b209b-77c1-47b8-90f1-5ef8d7a9fb6c'), UUID('dd73b522-dc52-45b5-b4bd-bf9d3ca7ffa0'), UUID('da662982-aeb5-46aa-85c4-eb113719114f'), UUID('3c4918aa-d9bb-41a3-8138-279926ac515f'), UUID('da32387c-3207-457b-a436-460100053b61')]
+  
+  Right contains 20 more items, first extra item: UUID('627b9a5c-b4e0-49ef-9ae1-0f6ff3b44566')
+  
+  Full diff: (-: missing in left side, +: extra in left side)
+  + []
+  - [
+  -     UUID('627b9a5c-b4e0-49ef-9ae1-0f6ff3b44566'),
+  -     UUID('52c38924-25ae-4cfa-88a8-a51cd6b23b8d'),
+  -     UUID('ae826e0f-79bf-4d09-9fe9-5eabebb23eec'),
+  -     UUID('7fb34ae4-3b33-42c6-9fac-815d7c86af5b'),
+  -     UUID('c853c3cf-9e52-482f-bec7-007771c37a70'),
+  -     UUID('19ed17be-79cf-4152-9092-d7f3e0ed5977'),
+  -     UUID('0ea3d920-4b92-4c3b-ae97-1c0b862099d0'),
+  -     UUID('92dc65ca-3f5e-46b9-81bb-dae1eccd6fdd'),
+  -     UUID('a60ccd49-9c78-40ac-9c94-ba72b59dc219'),
+  -     UUID('23d77d94-fd2b-4b82-be4f-7aa6132e5296'),
+  -     UUID('3c49b494-93cd-4285-8397-e97ba06d0556'),
+  -     UUID('b302d502-9048-43a5-9764-b93b8de7f8aa'),
+  -     UUID('b70de371-9922-4e05-b2b9-43990db4d8f7'),
+  -     UUID('3cece440-0cb7-4808-89ae-5ff97505154f'),
+  -     UUID('c9307045-85d2-454e-81de-5142d6ffd3a8'),
+  -     UUID('918b209b-77c1-47b8-90f1-5ef8d7a9fb6c'),
+  -     UUID('dd73b522-dc52-45b5-b4bd-bf9d3ca7ffa0'),
+  -     UUID('da662982-aeb5-46aa-85c4-eb113719114f'),
+  -     UUID('3c4918aa-d9bb-41a3-8138-279926ac515f'),
+  -     UUID('da32387c-3207-457b-a436-460100053b61'),
+  - ]
+========================= 1 failed, 1 passed in 1.98s ==========================

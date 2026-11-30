@@ -1,0 +1,13 @@
+diff --git a/app/agent/search/retrieval.py b/app/agent/search/retrieval.py
+index e8a82b5..dad216b 100644
+--- a/app/agent/search/retrieval.py
++++ b/app/agent/search/retrieval.py
+@@ -541,7 +541,7 @@ def _ranking(plan: SearchPlan, embedding: tuple[float, ...] | None) -> _Ranking:
+     if text is not None and text.strip():
+         if embedding is not None:
+             distance = vector_distance(embedding)
+-            return _Ranking(order=(distance.asc().nulls_last(), *newest_first), uses_vector=True)
++            return _Ranking(order=(distance.asc().nulls_last(),), uses_vector=True)
+         keywords = keyword_query(_words(text))
+         return _Ranking(
+             order=(keyword_rank(keywords).desc(), *newest_first),
