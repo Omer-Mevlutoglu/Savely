@@ -16,6 +16,8 @@
   <a href="docs/decisions/">Decisions</a>
   ·
   <a href="docs/development.md">Development</a>
+  ·
+  <a href="SECURITY.md">Security</a>
 </p>
 
 <p align="center">
