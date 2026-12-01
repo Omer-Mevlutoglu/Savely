@@ -48,7 +48,7 @@ from app.config.agent import AgentSettings
 from app.config.models import ModelSettings
 from app.db.models import Entity, ItemEntity, ItemStatus, SavedItem
 from app.db.types import GeoPoint
-from app.models.base import GenerationRequest, GenerationResult, Generator
+from app.models.base import GenerationRequest, GenerationResult, Generator, TokenUsage
 from app.models.errors import OutputTruncatedError, SchemaOutputError
 from app.models.factory import ModelClients, build_model_clients, open_http_client
 from tests.agent.agent_support import (
@@ -147,25 +147,21 @@ class RecordingGenerator(Generator):
         self.requests.append(request)
         try:
             reply = await self.model.generate(request)
-        except OutputTruncatedError as error:
+        except (OutputTruncatedError, SchemaOutputError) as error:
+            # Both carry the failed call's counts and charge, never its text.
             self.cut_offs += 1
-            self._count(error.usage.completion_tokens if error.usage else None, None)
-            self._count(None, error.usage.reasoning_tokens if error.usage else None)
-            self.cost_usd += error.cost_usd or 0.0
-            raise
-        except SchemaOutputError:
-            self.cut_offs += 1
+            self._count(error.usage, error.cost_usd)
             raise
         self.replies.append(reply)
-        usage = reply.usage
-        self._count(usage.completion_tokens if usage else None, None)
-        self._count(None, usage.reasoning_tokens if usage else None)
-        self.cost_usd += reply.cost_usd or 0.0
+        self._count(reply.usage, reply.cost_usd)
         return reply
 
-    def _count(self, completion: int | None, reasoning: int | None) -> None:
-        self.completion_tokens += completion or 0
-        self.reasoning_tokens += reasoning or 0
+    def _count(self, usage: TokenUsage | None, cost_usd: float | None) -> None:
+        """Add one call's tokens and charge to the run's totals."""
+        if usage is not None:
+            self.completion_tokens += usage.completion_tokens or 0
+            self.reasoning_tokens += usage.reasoning_tokens or 0
+        self.cost_usd += cost_usd or 0.0
 
     @property
     def only_agent_steps(self) -> bool:

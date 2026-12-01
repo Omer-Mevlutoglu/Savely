@@ -6,6 +6,7 @@ database pointed at a closed local port. Nothing here calls a model or any
 other external service, and the key is synthetic.
 """
 
+import dataclasses
 import sys
 from collections.abc import Iterator
 from pathlib import Path
@@ -16,9 +17,9 @@ import pytest
 import app.models.factory
 from app.agent.agent import AgentAnswer
 from app.agent.replies.answers import AnswerMessages
-from app.models.base import GenerationRequest, Message
+from app.models.base import GenerationRequest, Message, TokenUsage
 from app.models.fakes import FakeGenerator
-from tests.agent.agent_support import final_answer, reasoning_exhausted
+from tests.agent.agent_support import final_answer, partial_json_cut_off, reasoning_exhausted
 from tests.live.test_response_agent_live import (
     ANY_LANGUAGE_QUESTIONS,
     DELETION_REQUESTS,
@@ -201,3 +202,24 @@ async def test_a_cut_off_and_its_retry_count_as_two_model_calls() -> None:
     outcome = describe_run(1, recorder, answer)
     assert "model_calls=2" in outcome
     assert "cut_offs=1" in outcome
+
+
+async def test_a_partial_json_cut_off_and_its_retry_count_their_usage_once_each() -> None:
+    # SAV-55 review round 2: the recorder dropped the cut-off answer's tokens and
+    # charge, so `live_answer` understated what the failed call cost.
+    retry = dataclasses.replace(
+        final_answer("en", "Hi"),
+        usage=TokenUsage(prompt_tokens=500, completion_tokens=100, reasoning_tokens=20),
+        cost_usd=0.0001,
+    )
+    recorder = RecordingGenerator(FakeGenerator([partial_json_cut_off(), retry]))
+    request = GenerationRequest(messages=[Message(role="user", content="hi")])
+
+    with pytest.raises(Exception, match="did not return a JSON object"):
+        await recorder.generate(request)
+    await recorder.generate(request)
+
+    assert len(recorder.requests) == 2
+    assert recorder.cut_offs == 1
+    assert (recorder.completion_tokens, recorder.reasoning_tokens) == (500, 270)
+    assert recorder.cost_usd == pytest.approx(0.0004)
