@@ -1,0 +1,113 @@
+from pathlib import Path
+
+import pytest
+
+from scripts.spikes.video_models.cases import NONE_LABEL, VideoCase
+from scripts.spikes.video_models.report import Rate, RunInfo, render_report, summarize
+from scripts.spikes.video_models.runner import Attempt, AttemptOutcome
+from scripts.spikes.video_models.scoring import AnswerScore
+from scripts.spikes.video_models.settings import BASELINE_MODEL_ID, CANDIDATE_MODELS
+from tests.spikes.video_support import case_line
+
+MODEL = BASELINE_MODEL_ID
+NAMED = VideoCase.model_validate(case_line(Path("/m/named.mp4"), case_id="named"))
+UNNAMED = VideoCase.model_validate(
+    case_line(Path("/m/unnamed.mp4"), case_id="unnamed", name=NONE_LABEL, area=NONE_LABEL)
+)
+RIGHT = AnswerScore(
+    name_correct=True, hallucinated_name=None, category_correct=True, area_correct=True
+)
+INVENTED = AnswerScore(
+    name_correct=None, hallucinated_name=True, category_correct=False, area_correct=None
+)
+
+
+def attempt(
+    case_id: str,
+    run: int,
+    outcome: AttemptOutcome,
+    score: AnswerScore | None = None,
+    *,
+    latency: float = 1.0,
+    cost: float | None = None,
+) -> Attempt:
+    return Attempt(
+        case_id=case_id,
+        model_id=MODEL,
+        run=run,
+        outcome=outcome,
+        latency_seconds=latency,
+        cost_usd=cost,
+        served_model=MODEL,
+        provider="Google AI Studio" if outcome is AttemptOutcome.ANSWERED else None,
+        error="ModelUnavailableError: HTTP 503" if outcome is AttemptOutcome.ERROR else None,
+        answer=None,
+        score=score,
+    )
+
+
+ATTEMPTS = [
+    attempt("named", 1, AttemptOutcome.ANSWERED, RIGHT, latency=2.0, cost=0.002),
+    attempt("named", 2, AttemptOutcome.ANSWERED, RIGHT, latency=4.0, cost=0.004),
+    attempt("named", 3, AttemptOutcome.ERROR, latency=60.0),
+    attempt("unnamed", 1, AttemptOutcome.ANSWERED, INVENTED, latency=3.0),
+    attempt("unnamed", 2, AttemptOutcome.INVALID_OUTPUT, latency=5.0),
+    attempt("unnamed", 3, AttemptOutcome.ANSWERED, INVENTED, latency=1.0, cost=0.003),
+]
+
+
+def test_failures_count_as_wrong_and_each_rate_has_its_own_base() -> None:
+    summary = summarize(MODEL, [NAMED, UNNAMED], ATTEMPTS)
+
+    assert summary.attempts == 6
+    assert summary.name_correct == Rate(2, 3)
+    assert summary.area_correct == Rate(2, 3)
+    assert summary.category_correct == Rate(2, 6)
+    assert summary.hallucinated_name == Rate(2, 2)
+    assert summary.invalid_output == Rate(1, 6)
+    assert summary.errors == Rate(1, 6)
+
+
+def test_latency_leaves_out_failed_calls_and_cost_is_per_answered_save() -> None:
+    summary = summarize(MODEL, [NAMED, UNNAMED], ATTEMPTS)
+
+    assert summary.median_latency_seconds == 3.0
+    assert summary.slow_latency_seconds == 5.0
+    assert summary.mean_cost_usd == pytest.approx(0.003)
+    assert summary.unpriced_answers == 1
+    assert summary.providers == ("Google AI Studio",)
+
+
+def test_a_case_is_stable_only_when_every_run_ended_the_same_way() -> None:
+    stable = [attempt("named", run, AttemptOutcome.ANSWERED, RIGHT) for run in (1, 2, 3)]
+
+    assert summarize(MODEL, [NAMED, UNNAMED], ATTEMPTS).stable_cases == Rate(0, 2)
+    assert summarize(MODEL, [NAMED], stable).stable_cases == Rate(1, 1)
+
+
+def test_a_model_without_attempts_reads_as_not_applicable() -> None:
+    summary = summarize("other/model", [NAMED], ATTEMPTS)
+
+    assert str(summary.name_correct) == "n/a"
+    assert summary.median_latency_seconds is None
+
+
+def test_the_report_has_a_row_per_model_the_cases_and_the_failures() -> None:
+    info = RunInfo(
+        prompts_version="2026-11-18.1",
+        runs_per_case=3,
+        spend_lines=("Charged this run: $0.00900",),
+        finished=False,
+    )
+
+    report = render_report(CANDIDATE_MODELS, [NAMED, UNNAMED], ATTEMPTS, info)
+
+    assert f"| `{MODEL}` (baseline) | 2/3 (67%) | 2/2 (100%) |" in report
+    assert "| 0/2 (0%) | Google AI Studio |" in report
+    for model in CANDIDATE_MODELS[1:]:
+        assert f"| `{model.model_id}` | n/a |" in report
+    assert "| named | place | Example Roasters | N 2/3, C 2/3, A 2/3, F 1 |" in report
+    assert "| unnamed | place | none | H 2/3, C 0/3, F 1 |" in report
+    assert "ModelUnavailableError: HTTP 503" in report
+    assert "stopped early" in report
+    assert "- Charged this run: $0.00900" in report

@@ -1,0 +1,115 @@
+import pytest
+
+from scripts.spikes.video_models.answers import AnswerFields, answer_fields
+from scripts.spikes.video_models.cases import NONE_LABEL, ExpectedAnswer
+from scripts.spikes.video_models.scoring import contains_wording, normalize, score_answer
+
+
+def expected(
+    type_name: str = "place",
+    *,
+    name: object = ("Example Roasters",),
+    area: object = ("Karaköy",),
+    category: tuple[str, ...] = ("cafe", "coffee shop"),
+) -> ExpectedAnswer:
+    return ExpectedAnswer.model_validate(
+        {"type": type_name, "category": category, "name": name, "area": area}
+    )
+
+
+def place_answer(*mentions: dict[str, object], category: str = "coffee shop") -> dict[str, object]:
+    return {
+        "summary": "A synthetic summary.",
+        "category": category,
+        "tags": [],
+        "entities": list(mentions),
+    }
+
+
+def mention(
+    name: str | None = "Example Roasters", area_hint: str | None = "Karaköy"
+) -> dict[str, object]:
+    return {"name": name, "area_hint": area_hint, "cuisine": "coffee"}
+
+
+def test_text_is_folded_for_case_accents_and_punctuation() -> None:
+    assert normalize("  Karaköy—İSTANBUL's Café!  ") == "karakoy istanbul s cafe"
+
+
+@pytest.mark.parametrize(
+    ("text", "wording", "found"),
+    [
+        ("Seafood Restaurant", "restaurant", True),
+        ("Karakoy, Istanbul", "Karaköy", True),
+        ("Barcelona", "bar", False),
+        ("anything", " ", False),
+    ],
+)
+def test_a_wording_counts_only_as_whole_words(text: str, wording: str, found: bool) -> None:
+    assert contains_wording(text, wording) is found
+
+
+def test_the_fields_come_from_each_types_declaration() -> None:
+    assert answer_fields("place") == AnswerFields(
+        name_fields=frozenset({"name"}), area_fields=frozenset({"area_hint"})
+    )
+    assert answer_fields("movie") == AnswerFields(
+        name_fields=frozenset({"title"}), area_fields=frozenset()
+    )
+    with pytest.raises(ValueError, match="no mentions"):
+        answer_fields("study")
+
+
+def test_a_place_with_the_right_name_area_and_category_scores_fully() -> None:
+    score = score_answer(expected(), place_answer(mention()))
+
+    assert score.name_correct is True
+    assert score.area_correct is True
+    assert score.category_correct is True
+    assert score.hallucinated_name is None
+
+
+def test_a_place_name_only_in_the_summary_is_not_the_named_thing() -> None:
+    answer = place_answer()
+    answer["summary"] = "Example Roasters in Karaköy."
+
+    score = score_answer(expected(), answer)
+
+    assert score.name_correct is False
+    assert score.area_correct is False
+
+
+def test_a_name_where_the_label_says_none_is_a_hallucination() -> None:
+    label = expected(name=NONE_LABEL)
+
+    invented = score_answer(label, place_answer(mention(name="Invented Bistro")))
+    honest = score_answer(label, place_answer())
+
+    assert invented.hallucinated_name is True
+    assert honest.hallucinated_name is False
+    assert invented.name_correct is None
+
+
+def test_an_unnamed_mention_with_only_an_area_is_not_a_hallucination() -> None:
+    score = score_answer(expected(name=NONE_LABEL), place_answer(mention(name=None)))
+
+    assert score.hallucinated_name is False
+    assert score.area_correct is True
+
+
+def test_a_movie_title_is_its_named_thing() -> None:
+    label = expected("movie", name=("Arrival",), area=NONE_LABEL, category=("movie",))
+    answer = {
+        "summary": "s",
+        "category": "science fiction movie",
+        "tags": [],
+        "entities": [{"title": "Arrival", "year_hint": 2016}],
+    }
+
+    score = score_answer(label, answer)
+
+    assert (score.name_correct, score.area_correct, score.category_correct) == (True, None, True)
+
+
+def test_a_wrong_category_is_not_correct() -> None:
+    assert score_answer(expected(), place_answer(category="bakery")).category_correct is False

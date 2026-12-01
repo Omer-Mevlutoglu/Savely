@@ -91,3 +91,87 @@ Extra keys in the manifest are ignored. Only the file name of `audio_file` is us
 ### Tests
 
 `tests/spikes/` covers the scoring, the spending cap, the clip checks, the request shapes and the command line. The tests use synthetic clips and a mocked HTTP transport, so `pytest` stays offline.
+
+## `video_models`: which video model for the escalation (SAV-61)
+
+On 1 Dec 2026 OpenRouter removed `google/gemini-2.5-flash`, the escalation model, and every save that needed it failed with HTTP 404. This spike compares the candidates for `ESCALATION_MODEL` on real saves labelled by hand. The results and the model Muhammed chooses go into [`docs/decisions/0022-video-model.md`](../../docs/decisions/0022-video-model.md).
+
+### Safe by default
+
+```bash
+python -m scripts.spikes.video_models --cases /path/outside/the/repo/cases.jsonl
+```
+
+Run it from the repository root, in the project's virtualenv, on a machine with `ffmpeg` and `ffprobe` (the worker image has both; `--ffmpeg` and `--ffprobe` take other paths). Without `--live`, **nothing is sent and no key is needed**. The command checks every case, measures every video and builds its frame grid, then logs the plan: how many requests a live run would send (cases × 6 models × 3 runs), and the most they could cost, in total and per model.
+
+### A live run costs money and needs Muhammed's approval
+
+SAV-22 §8: no live API calls and no spending without the owner's approval on the issue. Claude and Muhammed run it locally, outside the agent worktrees. With that approval:
+
+```bash
+export OPENROUTER_API_KEY=...   # in your shell only; never in a file in this repo
+
+python -m scripts.spikes.video_models \
+  --cases /path/outside/the/repo/cases.jsonl \
+  --output-dir /path/outside/the/repo/results \
+  --live \
+  --spent-so-far <total charged for SAV-61 so far> \
+  --spend-cap <the amount Muhammed approved>
+```
+
+| Option | Meaning |
+|---|---|
+| `--cases` | The labelled cases (below), outside the repository |
+| `--output-dir` | A new folder for `report.md` and `report.json`. Needed with `--live`. A folder that already holds either report is refused |
+| `--live` | Send real, paid requests |
+| `--spent-so-far` | US dollars already charged for SAV-61 in earlier runs. Needed with `--live` |
+| `--spend-cap` | The cumulative limit Muhammed approved on SAV-61. Needed with `--live`; there is no default |
+
+What keeps a live run inside the rules:
+
+- **It refuses CI.** With `CI` set in the environment, `--live` stops before anything is sent.
+- **The key** is read from `OPENROUTER_API_KEY` only, never from `.env`, and is never logged or written.
+- **The spending cap is cumulative**, with the SAV-7 spending ledger: the whole plan must fit under it before the first request, and each request's estimate is set aside before it is sent and replaced only by a usable charge from OpenRouter. Estimates are generous: about 300 tokens per second of video, 1,600 per image or grid frame, two characters per token, the full output limit, each model's most expensive OpenRouter endpoint, then doubled.
+- **Reports are secured first.** Both are claimed before the first request and written even if the run breaks (`run_finished` is then `false`).
+- **Private data stays out of the repository.** Cases, media and results inside it are refused. The extract step reads media from a media store; the copies go to a temporary folder that is deleted when the run ends. Captions and transcripts are never logged or written to the reports.
+
+### What each model gets
+
+Production's own extract step, unchanged (`Extractor.extract`), so every model gets production's system wording (`PIPELINE_PROMPTS`), the schema of the case's type, the collection, caption and transcript, temperature, output limit and time limit:
+
+- The **text model** is replaced by a stand-in that names nothing, so every case escalates as a post whose text named nothing does. No text model is called.
+- The **escalation model** is the candidate, built by `app.models.factory.build_model_clients` with production's settings from the committed `.env.example`, checked by `ModelSettings` and `PipelineSettings` (`production.py`). Only the key, the escalation model and the attempts per request (one, no retry) differ. A wrapper keeps the candidate's own reply and latency, because production keeps the text model's answer when the video model names nothing.
+- The **media** is read from a media store, as a stored item's is: the MP4 for models that take video. `deepseek/deepseek-v4.1-flash-1017` takes images only, and production's escalation sends exactly one media part, so it gets **one JPEG grid** of 8 frames (4 × 2), taken at the middle of 8 equal stretches of the video. The grid is the same in every run. An image case is shown as it is to every model.
+
+Models without audio input still get the speech through the transcript. Requests go run by run, case by case, model by model, four at a time.
+
+**What it can't measure.** Production only escalates types with a resolver (`place`, `movie`), so only those can be cases. Sport (a team or a player), music and other posts without a built-in type never reach the video model today, and the spike refuses them. Measuring them needs a production change (the later pipeline-tool ticket).
+
+The candidates and their prices (OpenRouter's public catalog, checked on 1 Dec 2026) are in [`video_models/settings.py`](video_models/settings.py). Check both again before a live run; they change.
+
+### The cases file
+
+One JSON object per line ([`cases.schema.json`](video_models/cases.schema.json); an invented example is [`cases.example.jsonl`](video_models/cases.example.jsonl)):
+
+| Field | Meaning |
+|---|---|
+| `id` | A short label for the report. Not a real post id |
+| `media_path` | Absolute path of the stored `.mp4` video or `.jpg`/`.jpeg` image (what the fetch step stores), outside the repository. The worker's media folder holds these |
+| `caption`, `transcript`, `collection` | What production reads next to the media; `null` when there is none |
+| `expected.type` | `place` or `movie`: a type with a resolver. It picks the schema, as the decision model's answer does in production |
+| `expected.category` | Every wording of the open category that counts as right, e.g. `["cafe", "coffee shop"]` |
+| `expected.name` | Every wording of the venue or title that counts as right, or `"none"` |
+| `expected.area` | Every wording of the area that counts as right, or `"none"`. Always `"none"` for a movie, whose answer has no area |
+| `expected.notes` | Free text for the reader |
+
+The videos are Muhammed's real saves, so neither they nor the labels are ever committed.
+
+### What it measures
+
+Per model: the named thing correct; hallucinated names (a name given when the label says none); the category correct; the area correct; invalid or empty output; the error rate; median and 90th-percentile latency of the video model's call; the mean charge per answered save, from OpenRouter's usage; how many cases ended the same way in all 3 runs; and the providers that served it (the models are not pinned). `report.md` also has a per-case table and every failed request; `report.json` has every attempt with the model's answer.
+
+A wording counts when it appears as whole words, after case, accents and punctuation are folded (`scoring.py`). The name is looked for in the name fields of the answer's mentions (a place's `name`, a movie's `title`), the area in the field the type's area filter reads (a place's `area_hint`), as search reads them; a name only in the summary does not count. A failed or invalid request counts as wrong. The type is not scored: here it is an input.
+
+### Tests
+
+`tests/spikes/test_video_*.py` cover the cases file, the frame grid, the scoring, the requests (through production's extract step and the real `app/models` clients over a mocked HTTP transport), the settings, the report and the command line. The replies come from [`tests/fixtures/openrouter/video_models/`](../../tests/fixtures/openrouter/video_models/), and ffmpeg is replaced by a fake, so `pytest` stays offline.
