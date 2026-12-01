@@ -81,3 +81,36 @@ The name came from the schema: `PlaceMention.name` was required and could not be
 - Existing saves keep what they have. A save whose name holds the area keeps that name until it is indexed again; search does not read names, so it is still found by its area.
 - The resolver (SAV-15, Phase 2) must skip unnamed mentions or search by the area and cuisine alone.
 - No schema, migration, dependency, model call or prompt-version change. The extraction schema's wording for `name` and `entities` changed, so the text model's behaviour must be checked on real reels before the push (SAV-22, 24 Nov update).
+
+## Update: the video model's unnamed answer is kept (SAV-49, 1 Dec 2026)
+
+### Context
+
+The live check of the update above found that a reel whose only speech was a song line was read by the text model as a song, with no venue. The type needs an entity, so the video model was asked, and it saw a restaurant in an area, without a name. Extraction kept the video model's answer only when it **named** an entity, so the text model's wrong category was stored, with no area, and area search could no longer find the save. Before decision 5 above, the area as a name had counted as "named", which hid this.
+
+### Decision
+
+Muhammed decided on 1 Dec 2026 to keep what the video model saw even when it finds no name. In `app/pipeline/steps/extract.py`:
+
+1. **When the escalation runs, its answer replaces the text model's when it is usable.** It reads the caption and transcript as well as the media, so it knows at least as much as the text model. Usable means:
+   - it names an entity (`escalation: found`, as before); or
+   - it names none but lists a mention with at least one field that is not null, such as an unnamed venue with its area or cuisine (`escalation: not_found`, answer kept).
+2. **An empty answer keeps the text model's** (`escalation: not_found`, as before). Empty means no mention at all, or only mentions whose every field is null.
+3. **The log line `extraction_escalated`** now says, besides `found_entity`, whether the answer was kept (`kept_escalation`).
+4. **Unchanged:**
+   - when the escalation runs (a type with a resolver and no named mention, with stored media);
+   - the models, one escalation call per extraction, and null names;
+   - a reply that breaks the schema still fails the step, which runs again within the job's tries, as the text model's does.
+
+### Alternatives considered
+
+- **Keep only a named answer** (before this update): it discards a correct category and area whenever the post never says the venue's name.
+- **Merge the two answers field by field**: there is no reliable rule for which model is right on each field. The video model already reads the same text, so its answer is taken as a whole.
+- **Make the video model a tool the pipeline calls whenever the text isn't enough**: Muhammed's wider plan, out of scope here; its model choice is being compared separately.
+
+### Consequences
+
+- A reel the text model misreads, but the video model places in an area, is found by area search again, with no name.
+- A kept answer still records `escalation: not_found`. The log's `kept_escalation` tells the two cases apart.
+- Cost is unchanged: the escalation ran before too; only which answer is kept differs.
+- The video model's category, tags and summary now win whenever it lists an informative mention, also when the text model's were right. The labeled extraction set (`evals/labeled_saves.jsonl`) doesn't exist yet, so this has not been scored on real saves.

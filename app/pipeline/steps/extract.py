@@ -8,9 +8,17 @@ several entities.
 **Escalation** (`docs/ARCHITECTURE.md` §3.3): when the type has a resolver,
 so it needs an entity, and the text named none, the escalation model watches
 the stored video or image itself (for example a silent reel whose only
-information is a text overlay) and fills in the same schema. Its answer is used
-when it names an entity. A mention without a name, such as a venue the post
-only places in an area, does not count as named. A reel shared by DM has no
+information is a text overlay) and fills in the same schema. A mention without
+a name, such as a venue the post only places in an area, does not count as
+named, so it escalates too.
+
+The video model reads the caption and transcript as well as the media, so its
+answer replaces the text model's whenever it is usable: when it names an entity
+(`FOUND`), and also when it names none but lists a mention that says something,
+such as an unnamed venue with its area or cuisine (`NOT_FOUND`, answer kept).
+Only an empty answer, with no mention or only mentions whose every field is
+null, keeps the text model's answer (`NOT_FOUND`). A reply that breaks the
+schema fails the step, as the text model's does. A reel shared by DM has no
 stored media, so it can't be escalated; its unnamed mentions are kept.
 
 A reply that doesn't follow the schema is an error, and the job is tried again.
@@ -224,9 +232,13 @@ class Extractor:
             schema,
         )
         found = not _needs_escalation(self._registry, type_name, escalated)
-        logger.info("extraction_escalated", extra={"type": type_name, "found_entity": found})
+        kept = found or _has_informative_mention(escalated)
+        logger.info(
+            "extraction_escalated",
+            extra={"type": type_name, "found_entity": found, "kept_escalation": kept},
+        )
         return ExtractionResult(
-            document=(escalated if found else extraction).model_dump(mode="json"),
+            document=(escalated if kept else extraction).model_dump(mode="json"),
             escalation=Escalation.FOUND if found else Escalation.NOT_FOUND,
             text_model=model,
             escalation_model=escalation_model,
@@ -285,6 +297,13 @@ class Extractor:
                 model=result.model,
             ) from None
         return extraction, result.model, CallCosts().add(result.cost_usd)
+
+
+def _has_informative_mention(extraction: Extraction) -> bool:
+    """Whether the extraction lists a mention with at least one field that is not null."""
+    if not isinstance(extraction, EntityExtraction):
+        return False
+    return any(mention.model_dump(exclude_none=True) for mention in extraction.entities)
 
 
 def _needs_escalation(

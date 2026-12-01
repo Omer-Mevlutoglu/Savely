@@ -1,5 +1,6 @@
 """Extract: the text model with the type's schema, and the escalation when no entity was found."""
 
+import logging
 import uuid
 from pathlib import Path
 
@@ -167,16 +168,52 @@ async def test_a_venue_without_a_name_escalates_to_the_video_model(tmp_path: Pat
     assert result.document["entities"][0]["name"] == "Sign Café"  # type: ignore[index]
 
 
-async def test_an_escalation_that_names_nothing_keeps_the_unnamed_venue(tmp_path: Path) -> None:
+async def test_an_unnamed_venue_the_video_model_saw_replaces_a_wrong_text_reading(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # SAV-49: the speech was only a song line, so the text model read the post as a
+    # song and found no venue. The video model saw a restaurant in an area, unnamed.
+    text = FakeGenerator([structured_reply(place_extraction(category="song lyric"))])
+    seen = place_extraction(category="restaurant", tags=("korean barbecue",))
+    seen["entities"] = [{"name": None, "area_hint": "Moda", "cuisine": "korean barbecue"}]
+    escalation = FakeGenerator([structured_reply(seen, model=ESCALATION_MODEL)])
+    media = await stored(tmp_path, MediaKind.VIDEO, "video.mp4")
+
+    with caplog.at_level(logging.INFO, logger="app.pipeline.steps.extract"):
+        result = await extractor(tmp_path, text, escalation).extract("place", POST, media)
+
+    assert result.escalation is Escalation.NOT_FOUND
+    assert result.document == seen
+    assert result.escalation_model == ESCALATION_MODEL
+    assert result.costs.calls == 2
+    [logged] = [r for r in caplog.records if r.getMessage() == "extraction_escalated"]
+    assert logged.__dict__["found_entity"] is False
+    assert logged.__dict__["kept_escalation"] is True
+
+
+async def test_an_escalation_whose_venue_says_nothing_keeps_the_text_extraction(
+    tmp_path: Path,
+) -> None:
     text_document = unnamed_place_extraction()
     text = FakeGenerator([structured_reply(text_document)])
-    escalation = FakeGenerator([structured_reply(unnamed_place_extraction())])
+    blank = place_extraction(category="video")
+    blank["entities"] = [{"name": None, "area_hint": None, "cuisine": None}]
+    escalation = FakeGenerator([structured_reply(blank)])
     media = await stored(tmp_path, MediaKind.VIDEO, "video.mp4")
 
     result = await extractor(tmp_path, text, escalation).extract("place", POST, media)
 
     assert result.escalation is Escalation.NOT_FOUND
     assert result.document == text_document
+
+
+async def test_a_broken_escalation_reply_fails_the_step_as_before(tmp_path: Path) -> None:
+    text = FakeGenerator([structured_reply(place_extraction(category="song lyric"))])
+    escalation = FakeGenerator([structured_reply({**open_extraction(), "category": ""})])
+    media = await stored(tmp_path, MediaKind.VIDEO, "video.mp4")
+
+    with pytest.raises(ExtractionOutputError):
+        await extractor(tmp_path, text, escalation).extract("place", POST, media)
 
 
 async def test_a_dm_reel_keeps_the_area_of_a_venue_it_does_not_name(tmp_path: Path) -> None:
