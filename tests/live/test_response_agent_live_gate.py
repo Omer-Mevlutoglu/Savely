@@ -15,6 +15,8 @@ import pytest
 
 import app.models.factory
 from tests.live.test_response_agent_live import (
+    ANY_LANGUAGE_QUESTIONS,
+    DELETION_REQUESTS,
     ENV_EXAMPLE,
     QUESTIONS,
     RUNS_PER_QUESTION,
@@ -27,7 +29,9 @@ pytest_plugins = ["pytester"]
 REPO_ROOT = Path(__file__).resolve().parents[2]
 LIVE_MODULE = REPO_ROOT / "tests" / "live" / "test_response_agent_live.py"
 LIVE_MODULE_NAME = "tests.live.test_response_agent_live"
-LIVE_CASES = len(QUESTIONS) * RUNS_PER_QUESTION
+LIVE_CASES = (len(QUESTIONS) + len(ANY_LANGUAGE_QUESTIONS)) * RUNS_PER_QUESTION + len(
+    DELETION_REQUESTS
+)
 SYNTHETIC_KEY = "synthetic-openrouter-key-0000"
 # Port 9 (discard) is closed locally: a fixture that reached the database would fail fast.
 UNREACHABLE_DATABASE = "postgresql+asyncpg://synthetic:synthetic@127.0.0.1:9/postgres"
@@ -138,3 +142,5 @@ def test_the_live_check_uses_the_agent_settings_of_env_example() -> None:
     assert f"AGENT_MAX_STEPS={settings.agent_max_steps}" in lines
     assert f"AGENT_MAX_RESULTS_PER_ANSWER={settings.agent_max_results_per_answer}" in lines
     assert f"AGENT_MAX_OUTPUT_TOKENS={settings.agent_max_output_tokens}" in lines
+    assert f"AGENT_REASONING_MAX_TOKENS={settings.agent_reasoning_max_tokens}" in lines
+    assert f"DELETION_WORDING_MIN_PROBABILITY={settings.deletion_wording_min_probability}" in lines
