@@ -41,7 +41,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession, async_sessionmaker
 
-from app.db.models import ConversationMessage, PlatformAccount, User
+from app.db.models import ConversationMessage, PlatformAccount, SavedItem, User
 from app.memory.session import SessionMessage
 
 # Names a sender's advisory lock, hashed to the 64-bit key Postgres wants; two
@@ -247,6 +247,25 @@ class HeldUser:
             await self._session.execute(
                 update(User).where(User.id == self._user_id).values(language=language)
             )
+
+    async def source_message_id(self, saved_item_id: uuid.UUID) -> str | None:
+        """Return the message one of the user's items was saved with, so a note can quote it.
+
+        Args:
+            saved_item_id: The item.
+
+        Returns:
+            The item's `source_message_id`; `None` when it has none, or it is
+            not this user's item.
+
+        Raises:
+            sqlalchemy.exc.SQLAlchemyError: If the database failed.
+        """
+        statement = select(SavedItem.source_message_id).where(
+            SavedItem.id == saved_item_id, SavedItem.user_id == self._user_id
+        )
+        message_id: str | None = await self._session.scalar(statement)
+        return message_id
 
 
 @asynccontextmanager

@@ -10,7 +10,8 @@ For each text the user wrote to the bot:
    collection, and the decision model decides once. A collection hint is not
    answered: the item's save confirmation will name the collection, or, if it
    had already started without it, the job sends one short collection
-   confirmation in the user's language ("Saved to Food"), never twice.
+   confirmation in the user's language ("Saved to Food"), never twice, as a
+   reply that quotes the share (SAV-41).
 3. For chat, load the sender's short-term memory (the last messages and the
    working set).
 4. Run the response agent for that user only. The user comes from the DM's
@@ -406,6 +407,12 @@ class ChatResponder:
             ):
                 if held is None:
                     return ChatOutcome.NO_USER
+                # Read before the mark, so a failed read leaves the confirmation to a retry.
+                share_message_id = (
+                    None
+                    if labelled.receipt.saved_item_id is None
+                    else await held.source_message_id(labelled.receipt.saved_item_id)
+                )
                 started = await self._memory.start_reply(
                     labelled.user_id, labelled.receipt_id, None
                 )
@@ -414,7 +421,12 @@ class ChatResponder:
                 try:
                     await self._sender.send(
                         labelled.profile.recipient_id,
-                        AnswerMessages(intro=confirmation.text, results=(), wording=None),
+                        AnswerMessages(
+                            intro=confirmation.text,
+                            results=(),
+                            wording=None,
+                            intro_reply_to_message_id=share_message_id,
+                        ),
                         message.received_at,
                     )
                 except MessengerError as error:

@@ -12,18 +12,24 @@ sets to the language the user last wrote in. Until a language is known, or
 when that language has no wording yet, it is written in English, the owner's
 choice on SAV-14 (18 Nov 2026); the language is never guessed from the post.
 The output records which happened.
+
+Both the save confirmation and the collection confirmation reply to the
+message the item was saved with, so the user sees which reel they are about
+(`app.agent.replies.quoting`, SAV-41). When Meta refuses the reply, the same
+text is sent once without the quote; the output records which happened.
 A failed send is recorded and not tried again, because a message whose
 delivery is unknown would be sent twice.
 """
 
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import StrEnum
 from typing import Final, Protocol
 
 from app.agent.replies.messenger import MessengerError, OutgoingMessage, SendResult, SendStatus
+from app.agent.replies.quoting import QuoteOutcome, send_quoting
 from app.agent.replies.templates import (
     ReplyWording,
     ReplyWordingUnavailableError,
@@ -93,12 +99,15 @@ class Confirmation:
         reason: Why it was skipped, or the error's class when it failed.
         language: The language it was written in, when one was chosen.
         language_choice: Whether that is the user's language or the fallback.
+        quote: Whether the sent confirmation quoted the saved reel; `None`
+            when nothing was sent.
     """
 
     status: ConfirmationStatus
     reason: str | None = None
     language: str | None = None
     language_choice: LanguageChoice | None = None
+    quote: QuoteOutcome | None = None
 
     def to_output(self) -> dict[str, object]:
         """Return the step's output for `enrichment_run.output`.
@@ -111,6 +120,7 @@ class Confirmation:
             "reason": self.reason,
             "language": self.language,
             "language_choice": self.language_choice,
+            "quote": self.quote,
         }
 
 
@@ -132,15 +142,18 @@ class SaveConfirmer:
         language: str | None,
         category: str,
         collection: str | None,
+        source_message_id: str | None,
         last_user_message_at: datetime,
     ) -> Confirmation:
-        """Tell the user how their item was saved.
+        """Tell the user how their item was saved, quoting the message it was saved with.
 
         Args:
             recipient_id: The user's id on the item's platform.
             language: The user's language from their profile; `None` while unknown.
             category: The item's open category.
             collection: The collection the user named for the item; `None` if none.
+            source_message_id: The item's `source_message_id`, the message to
+                reply to; `None` sends a plain message.
             last_user_message_at: When the user sent the share.
 
         Returns:
@@ -149,6 +162,7 @@ class SaveConfirmer:
         return await self._send(
             recipient_id,
             language,
+            source_message_id,
             last_user_message_at,
             lambda wording: save_confirmation(
                 SavedItemSummary(category=category, collection=collection), wording
@@ -161,16 +175,20 @@ class SaveConfirmer:
         recipient_id: str | None,
         language: str | None,
         collection: str,
+        source_message_id: str | None,
         last_user_message_at: datetime,
     ) -> Confirmation:
         """Tell the user which collection their item is in, when no save confirmation will.
 
-        Sent for an item whose indexing failed for good (decision record 0018).
+        Sent for an item whose indexing failed for good (decision record 0018),
+        quoting the message it was saved with.
 
         Args:
             recipient_id: The user's id on the item's platform.
             language: The user's language from their profile; `None` while unknown.
             collection: The collection the user named for the item.
+            source_message_id: The item's `source_message_id`, the message to
+                reply to; `None` sends a plain message.
             last_user_message_at: When the user sent the share.
 
         Returns:
@@ -179,6 +197,7 @@ class SaveConfirmer:
         return await self._send(
             recipient_id,
             language,
+            source_message_id,
             last_user_message_at,
             lambda wording: collection_confirmation(collection, wording),
         )
@@ -187,26 +206,28 @@ class SaveConfirmer:
         self,
         recipient_id: str | None,
         language: str | None,
+        source_message_id: str | None,
         last_user_message_at: datetime,
         build: Callable[[ReplyWording], OutgoingMessage],
     ) -> Confirmation:
         if recipient_id is None:
             return Confirmation(ConfirmationStatus.SKIPPED, SkipReason.NO_RECIPIENT)
         used_language, choice, wording = _wording_for(language)
-        message = build(wording)
+        message = replace(build(wording), reply_to_message_id=source_message_id)
         try:
-            result = await self._messenger.send(recipient_id, message, last_user_message_at)
+            quoted = await send_quoting(
+                self._messenger, recipient_id, message, last_user_message_at
+            )
         except MessengerError as error:
             logger.warning("save_confirmation_failed", extra={"error": type(error).__name__})
             return Confirmation(
                 ConfirmationStatus.FAILED, type(error).__name__, used_language, choice
             )
-        status = (
-            ConfirmationStatus.OUTSIDE_REPLY_WINDOW
-            if result.status is SendStatus.OUTSIDE_REPLY_WINDOW
-            else ConfirmationStatus.SENT
-        )
-        return Confirmation(status, None, used_language, choice)
+        if quoted.result.status is SendStatus.OUTSIDE_REPLY_WINDOW:
+            return Confirmation(
+                ConfirmationStatus.OUTSIDE_REPLY_WINDOW, None, used_language, choice
+            )
+        return Confirmation(ConfirmationStatus.SENT, None, used_language, choice, quoted.quote)
 
 
 def _wording_for(language: str | None) -> tuple[str, LanguageChoice, ReplyWording]:

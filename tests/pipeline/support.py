@@ -192,14 +192,17 @@ class RecordingMessenger:
 
     Attributes:
         sent: `(recipient, text)` of every message.
+        replied_to: The message each one quotes (`reply_to.mid`), `None` for a plain one.
     """
 
     sent: list[tuple[str, str]] = field(default_factory=list)
+    replied_to: list[str | None] = field(default_factory=list)
 
     async def send(
         self, recipient_id: str, message: OutgoingMessage, last_user_message_at: datetime
     ) -> SendResult:
         self.sent.append((recipient_id, message.text))
+        self.replied_to.append(message.reply_to_message_id)
         return SendResult(status=SendStatus.SENT, message_id="synthetic-mid", attempts=1)
 
 

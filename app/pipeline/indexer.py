@@ -588,6 +588,7 @@ class ItemIndexer:
             recipient = await recipient_of(session, run.user_id, event.platform)
             language = await language_of(session, run.user_id)
             collection = item.collection
+            source_message_id = item.source_message_id
             # Read and marked under the owner's row lock: a collection the chat
             # worker sets after this is confirmed by its own message (record 0018).
             await record_step(
@@ -602,6 +603,7 @@ class ItemIndexer:
             language=language,
             category=category,
             collection=collection,
+            source_message_id=source_message_id,
             last_user_message_at=event.received_at,
         )
         try:

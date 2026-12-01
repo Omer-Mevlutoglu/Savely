@@ -380,6 +380,7 @@ async def test_a_user_without_a_known_language_is_confirmed_in_english(
         "reason": None,
         "language": "en",
         "language_choice": "fallback_no_language",
+        "quote": "quoted",
         "collection_included": False,
     }
 
