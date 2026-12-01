@@ -68,4 +68,8 @@ Working today: Savely receives the reels and posts you save into a collaborative
 
 ## License
 
-[MIT](./LICENSE)
+Copyright (c) 2026 Muhammed Erbay.
+
+Savely is licensed under the [GNU Affero General Public License v3.0](./LICENSE) (`AGPL-3.0-only`). You may use, study and change the code. If you run a modified version as a service that other people use over a network, you must publish your full source code under the same license.
+
+For a commercial license without these terms, contact the author.
