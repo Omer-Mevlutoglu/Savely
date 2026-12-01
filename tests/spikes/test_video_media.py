@@ -9,6 +9,7 @@ from scripts.spikes.video_models.media import (
     FfmpegMediaReader,
     MediaPreparationError,
     StoredFile,
+    frame_times,
     prepare_media,
 )
 from scripts.spikes.video_models.settings import MediaInput
@@ -76,7 +77,7 @@ def reader_for(program: str, timeout_seconds: float = 5.0) -> FfmpegMediaReader:
     )
 
 
-async def test_the_grid_samples_the_middle_of_eight_equal_stretches(tmp_path: Path) -> None:
+async def test_each_grid_frame_is_an_exact_seek_to_a_stretch_middle(tmp_path: Path) -> None:
     # Prints the arguments ffmpeg was given, one per line.
     program = fake_program(tmp_path, 'for argument in "$@"; do echo "$argument"; done')
     source = tmp_path / "cafe.mp4"
@@ -84,12 +85,29 @@ async def test_the_grid_samples_the_middle_of_eight_equal_stretches(tmp_path: Pa
     output = await reader_for(program).contact_sheet(source, 16.0)
 
     arguments = output.decode().splitlines()
-    assert arguments[arguments.index("-ss") + 1] == "1.000000"
-    assert arguments[arguments.index("-i") + 1] == str(source)
-    assert arguments[arguments.index("-vf") + 1] == (
-        "fps=1/2.000000,scale=-2:'min(480,ih)',tile=4x2"
-    )
-    assert arguments[-7:] == ["-frames:v", "1", "-f", "image2pipe", "-c:v", "mjpeg", "pipe:1"]
+    seeks = [arguments[index + 1] for index, value in enumerate(arguments) if value == "-ss"]
+    assert seeks == [f"{second:.6f}" for second in (1, 3, 5, 7, 9, 11, 13, 15)]
+    assert [arguments[index + 1] for index, value in enumerate(arguments) if value == "-i"] == [
+        str(source)
+    ] * 8
+    graph = arguments[arguments.index("-filter_complex") + 1]
+    assert graph.count("trim=end_frame=1") == 8
+    assert graph.endswith("concat=n=8:v=1:a=0,tile=4x2[grid]")
+    assert arguments[-9:] == [
+        "-map",
+        "[grid]",
+        "-frames:v",
+        "1",
+        "-f",
+        "image2pipe",
+        "-c:v",
+        "mjpeg",
+        "pipe:1",
+    ]
+
+
+def test_frames_are_taken_at_the_middle_of_equal_stretches() -> None:
+    assert frame_times(16.0) == (1.0, 3.0, 5.0, 7.0, 9.0, 11.0, 13.0, 15.0)
 
 
 async def test_the_same_video_always_gets_the_same_command(tmp_path: Path) -> None:

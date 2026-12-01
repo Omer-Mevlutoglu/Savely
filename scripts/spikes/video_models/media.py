@@ -7,10 +7,14 @@ one picture (`CONTACT_SHEET_COLUMNS` x `CONTACT_SHEET_ROWS`, left to right, top
 to bottom).
 
 **Where the frames come from.** The video is cut into `FRAMES_PER_VIDEO` equal
-stretches of length S, and the frame nearest the middle of each is taken: one
-ffmpeg run seeks to S/2 and then keeps one frame every S seconds
-(`fps=1/S`). The rule depends only on the video's length, so the grid is the
-same for every run and every case is sampled the same way.
+stretches of length S, and the first frame at or after the middle of each,
+(i + 1/2) x S, is taken. One ffmpeg run opens the video once per frame, each
+time with an exact seek (`-ss` before `-i`, which decodes up to that point and
+drops the frames before it), keeps the first frame of each (`trim=end_frame=1`),
+and joins them into the grid (`concat`, then `tile`). The rule depends only on
+the video's length, so the grid is the same for every run and every case is
+sampled the same way. `tests/spikes/test_video_frame_grid_ffmpeg.py` checks it
+with real ffmpeg.
 
 The length comes from ffprobe through the pipeline's `FfmpegMediaTools`.
 """
@@ -38,6 +42,8 @@ logger = logging.getLogger(__name__)
 _SECONDS_DECIMALS = 6
 _FFMPEG_QUIET = ("-nostdin", "-hide_banner", "-loglevel", "error")
 _ONE_JPEG_TO_STDOUT = ("-frames:v", "1", "-f", "image2pipe", "-c:v", "mjpeg", "pipe:1")
+_FRAME_LABEL = "frame"
+_GRID_LABEL = "grid"
 
 
 class MediaPreparationError(RuntimeError):
@@ -168,25 +174,22 @@ class FfmpegMediaReader(MediaReader):
         Raises:
             MediaPreparationError: If ffmpeg cannot start, fails, times out or writes nothing.
         """
-        stretch = duration_seconds / FRAMES_PER_VIDEO
-        filters = ",".join(
+        inputs = [
+            argument
+            for at_seconds in frame_times(duration_seconds)
+            for argument in ("-ss", f"{at_seconds:.{_SECONDS_DECIMALS}f}", "-i", str(source))
+        ]
+        return await self._run_ffmpeg(
             (
-                f"fps=1/{stretch:.{_SECONDS_DECIMALS}f}",
-                f"scale=-2:'min({FRAME_HEIGHT_PIXELS},ih)'",
-                f"tile={CONTACT_SHEET_COLUMNS}x{CONTACT_SHEET_ROWS}",
+                *_FFMPEG_QUIET,
+                *inputs,
+                "-filter_complex",
+                _grid_filter(),
+                "-map",
+                f"[{_GRID_LABEL}]",
+                *_ONE_JPEG_TO_STDOUT,
             )
         )
-        arguments = (
-            *_FFMPEG_QUIET,
-            "-ss",
-            f"{stretch / 2:.{_SECONDS_DECIMALS}f}",
-            "-i",
-            str(source),
-            "-vf",
-            filters,
-            *_ONE_JPEG_TO_STDOUT,
-        )
-        return await self._run_ffmpeg(arguments)
 
     async def _run_ffmpeg(self, arguments: Sequence[str]) -> bytes:
         try:
@@ -213,6 +216,33 @@ class FfmpegMediaReader(MediaReader):
                 f"ffmpeg made no frame grid (exit code {process.returncode})"
             )
         return output
+
+
+def frame_times(duration_seconds: float) -> tuple[float, ...]:
+    """Return where the grid's frames are taken: the middle of each equal stretch.
+
+    Args:
+        duration_seconds: The video's length, above zero.
+
+    Returns:
+        `FRAMES_PER_VIDEO` points in seconds, in order.
+    """
+    stretch = duration_seconds / FRAMES_PER_VIDEO
+    return tuple(stretch * (index + 0.5) for index in range(FRAMES_PER_VIDEO))
+
+
+def _grid_filter() -> str:
+    # Each input is one seek; its first frame is the one at the midpoint.
+    frames = ";".join(
+        f"[{index}:v]trim=end_frame=1,setpts=PTS-STARTPTS,"
+        f"scale=-2:'min({FRAME_HEIGHT_PIXELS},ih)'[{_FRAME_LABEL}{index}]"
+        for index in range(FRAMES_PER_VIDEO)
+    )
+    joined = "".join(f"[{_FRAME_LABEL}{index}]" for index in range(FRAMES_PER_VIDEO))
+    return (
+        f"{frames};{joined}concat=n={FRAMES_PER_VIDEO}:v=1:a=0,"
+        f"tile={CONTACT_SHEET_COLUMNS}x{CONTACT_SHEET_ROWS}[{_GRID_LABEL}]"
+    )
 
 
 def _kill(process: asyncio.subprocess.Process) -> None:

@@ -198,4 +198,13 @@ A judgment can only settle a pending check. One that matches no pending check, o
 
 ### Tests
 
-`tests/spikes/test_video_*.py` cover the cases file, the frame grid, the scoring and judgments, the requests and their charges (through production's extract step and the real `app/models` clients over a mocked HTTP transport), the settings isolation, the report and the command line, including the CI refusal and re-scoring. The replies come from [`tests/fixtures/openrouter/video_models/`](../../tests/fixtures/openrouter/video_models/), and ffmpeg is replaced by a fake, so `pytest` stays offline.
+`tests/spikes/test_video_*.py` cover the cases file, the frame grid, the scoring and judgments, the requests and their charges (through production's extract step and the real `app/models` clients over a mocked HTTP transport), the settings isolation, the report and the command line, including the CI refusal and re-scoring. The replies come from [`tests/fixtures/openrouter/video_models/`](../../tests/fixtures/openrouter/video_models/), so `pytest` stays offline.
+
+`test_video_frame_grid_ffmpeg.py` runs real ffmpeg on an invented 16-second, 24 fps video whose brightness tells the time, and checks that the grid shows the middle of each stretch (1, 3, …, 15 s). It is skipped where ffmpeg is missing; CI installs ffmpeg and fails on skipped tests. On a machine without ffmpeg, run the spike's tests in the worker image with networking off. The image has no pytest, so mount a folder holding the project's own pure-Python test tools from your virtualenv (`pytest`, `_pytest`, `py.py`, `pytest_asyncio`, `pluggy`, `iniconfig`, `packaging`, `pygments` and their `.dist-info` folders):
+
+```bash
+docker run --rm --network none \
+  -v "$PWD":/work:ro -v /path/to/test-tools:/opt/testlibs:ro -w /work \
+  -e PYTHONPATH=/opt/testlibs -e PYTHONDONTWRITEBYTECODE=1 -e HOME=/tmp \
+  --entrypoint python <worker image> -m pytest -p no:cacheprovider tests/spikes
+```

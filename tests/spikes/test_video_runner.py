@@ -17,6 +17,7 @@ from scripts.spikes.video_models.production import (
     candidate_model_settings,
     production_pipeline_settings,
 )
+from scripts.spikes.video_models.report import summarize
 from scripts.spikes.video_models.runner import (
     Attempt,
     AttemptOutcome,
@@ -314,3 +315,40 @@ async def test_a_reply_without_a_charge_is_marked_as_not_reported(tmp_path: Path
     assert attempt.outcome is AttemptOutcome.ANSWERED
     assert attempt.charge is ChargeSource.NOT_REPORTED
     assert attempt.cost_usd is None
+
+
+@pytest.mark.parametrize(
+    ("content", "charge", "summary_cost", "at_estimate"),
+    [
+        ({"summary": "s", "category": "c"}, ChargeSource.REPORTED, INVALID_CHARGE, 0),
+        ("not JSON", ChargeSource.UNAVAILABLE, None, 3),
+    ],
+    ids=["schema-invalid-json", "not-json"],
+)
+async def test_an_all_invalid_run_reaches_the_ledger_and_the_cost_summary(
+    tmp_path: Path,
+    content: object,
+    charge: ChargeSource,
+    summary_cost: float | None,
+    at_estimate: int,
+) -> None:
+    fake = FakeOpenRouter(lambda request, body: fixture_reply(content, cost=INVALID_CHARGE))
+    ledger = SpendLedger(cap_usd=GENEROUS_CAP, spent_before_usd=0.0)
+    (case,), (media,) = await prepared_cases(tmp_path / "labels")
+    estimate = estimate_request_usd(VIDEO_MODEL, case, media, PIPELINE.extraction_max_output_tokens)
+
+    attempts = await compare(tmp_path, fake, [VIDEO_MODEL], runs=3, ledger=ledger)
+    summary = summarize(VIDEO_MODEL.model_id, [case], attempts)
+
+    assert {attempt.outcome for attempt in attempts} == {AttemptOutcome.INVALID_OUTPUT}
+    assert {attempt.charge for attempt in attempts} == {charge}
+    assert summary.invalid_output.count == 3
+    assert summary.counted_at_estimate == at_estimate
+    if summary_cost is None:
+        assert summary.mean_cost_usd is None
+        assert ledger.returned_usd == 0.0
+        assert ledger.unconfirmed_usd == pytest.approx(3 * estimate)
+    else:
+        assert summary.mean_cost_usd == pytest.approx(summary_cost)
+        assert ledger.returned_usd == pytest.approx(3 * INVALID_CHARGE)
+        assert ledger.unconfirmed_usd == 0.0
