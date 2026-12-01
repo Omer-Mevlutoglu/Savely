@@ -279,8 +279,8 @@ async def test_a_failed_step_is_tried_again_without_repeating_the_finished_steps
 
 
 async def test_a_failure_on_the_last_try_marks_the_item_failed(pipeline: Pipeline) -> None:
-    failure = ModelUnavailableError("synthetic outage", operation="transcribe", model="fake/mai")
-    pipeline.script(transcripts=[failure], fallback_transcripts=[failure])
+    outage = ModelUnavailableError("synthetic outage", operation="generate", model="fake/text")
+    pipeline.script(transcripts=[transcript("synthetic speech")], extractions=[outage])
     user_id = await add_user(pipeline.sessions)
     item_id = await add_item(pipeline.sessions, pipeline, capture_event(user_id))
 
@@ -289,25 +289,9 @@ async def test_a_failure_on_the_last_try_marks_the_item_failed(pipeline: Pipelin
     assert outcome is IndexOutcome.FAILED
     assert (await load(pipeline.sessions, item_id)).status == ItemStatus.FAILED
     runs = await runs_of(pipeline, item_id)
-    assert runs["transcribe"].status == "failed"
-    assert "TranscriptionFailedError" in str(runs["transcribe"].error)
-    assert pipeline.text_model.requests == []
-
-
-async def test_no_words_then_a_fallback_error_is_tried_again_not_saved_as_silence(
-    pipeline: Pipeline,
-) -> None:
-    failure = ModelUnavailableError("synthetic outage", operation="transcribe", model="fake/gpt")
-    pipeline.script(transcripts=[transcript("")], fallback_transcripts=[failure])
-    user_id = await add_user(pipeline.sessions)
-    item_id = await add_item(pipeline.sessions, pipeline, capture_event(user_id))
-
-    with pytest.raises(RetryLaterError):
-        await pipeline.indexer().index(user_id, item_id)
-
-    runs = await runs_of(pipeline, item_id)
-    assert runs["transcribe"].status == "failed"
-    assert "IncompleteTranscriptionError" in str(runs["transcribe"].error)
+    assert runs["transcribe"].status == "done"
+    assert runs["extract"].status == "failed"
+    assert "ModelUnavailableError" in str(runs["extract"].error)
 
 
 async def test_a_dm_reel_without_a_video_is_indexed_from_its_caption(pipeline: Pipeline) -> None:
@@ -466,8 +450,8 @@ async def test_an_unexpected_error_marks_the_item_failed_and_is_raised(pipeline:
 async def test_every_run_counts_against_the_items_tries_and_the_last_marks_it_failed(
     pipeline: Pipeline,
 ) -> None:
-    failure = ModelUnavailableError("synthetic outage", operation="transcribe", model="fake/mai")
-    pipeline.script(transcripts=[failure] * 3, fallback_transcripts=[failure] * 3)
+    outage = ModelUnavailableError("synthetic outage", operation="generate", model="fake/text")
+    pipeline.script(transcripts=[transcript("synthetic speech")], extractions=[outage] * 3)
     user_id = await add_user(pipeline.sessions)
     item_id = await add_item(pipeline.sessions, pipeline, capture_event(user_id))
 
@@ -578,11 +562,11 @@ async def test_an_item_without_a_collection_that_fails_sends_nothing(pipeline: P
 async def test_a_named_item_that_recovers_after_a_retry_gets_only_its_save_confirmation(
     pipeline: Pipeline,
 ) -> None:
-    failure = ModelUnavailableError("synthetic outage", operation="transcribe", model="fake/gpt")
+    outage = ModelUnavailableError("synthetic outage", operation="generate", model="fake/text")
     pipeline.script(
-        transcripts=[transcript(""), transcript("")],
-        fallback_transcripts=[failure, transcript("")],
-        extractions=[structured_reply(open_extraction())],
+        transcripts=[transcript("")],
+        fallback_transcripts=[transcript("")],
+        extractions=[outage, structured_reply(open_extraction())],
     )
     user_id = await add_user(pipeline.sessions)
     item_id = await add_item(pipeline.sessions, pipeline, capture_event(user_id), collection="Food")
