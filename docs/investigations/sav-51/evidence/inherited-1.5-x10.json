@@ -1,0 +1,24 @@
+{
+ "mode": "inherited",
+ "delay": 1.5,
+ "runs": 10,
+ "outcomes": {
+  "TimeoutError": 10
+ },
+ "deadline_during_cleanup": 10,
+ "returncodes": [
+  "-9"
+ ],
+ "trap_set_before_sigterm": 0,
+ "child_ready_before_sigterm": 0,
+ "sigkill_sent": 10,
+ "alive_after": 0,
+ "not_reaped": 0,
+ "spawn_seconds_median_max": [
+  0.0037417704006657004,
+  0.01016554213128984
+ ],
+ "trap_seconds_median_max": null,
+ "ready_seconds_median_max": null,
+ "elapsed_max": 1.114320042077452
+}

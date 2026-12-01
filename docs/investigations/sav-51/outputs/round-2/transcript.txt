@@ -1,0 +1,74 @@
+# SAV-51 round-2 recipe verification, 2026-11-29T17:33:11Z
+# fresh detached worktree <worktrees>/sav-51-recipe-check at c4bed7ce289e163942664789b58f0ca070cbde79
+# COMPOSE_PROJECT_NAME=savedagent-sav-51-recipe-check POSTGRES_PORT=45511 REDIS_PORT=46511 API_PORT=47511
+$ test -e .venv; test -e docs/investigations/sav-51/outputs/latest
+.venv absent
+outputs/latest absent
+$ docs/investigations/sav-51/reproduce.sh setup
+exit=0
+ Container savedagent-sav-51-recipe-check-db-1 Waiting 
+ Container savedagent-sav-51-recipe-check-redis-1 Healthy 
+ Container savedagent-sav-51-recipe-check-db-1 Healthy 
+$ docs/investigations/sav-51/reproduce.sh harness paused 0.45 1
+== harness paused 0.45 1 2026-11-29T17:33:21Z load averages: 5.17 5.51 5.29 swap: total = 10240.00M  used = 8755.75M  free = 1484.25M  (encrypted)
+{
+ "mode": "paused",
+ "delay": 0.45,
+ "runs": 1,
+ "outcomes": {
+  "MediaToolError: slow_tool took longer than 0.3 s": 1
+ },
+ "deadline_during_cleanup": 0,
+ "returncodes": [
+  "-15"
+ ],
+ "trap_set_before_sigterm": 0,
+ "child_ready_before_sigterm": 0,
+ "sigkill_sent": 0,
+ "alive_after": 0,
+ "not_reaped": 0,
+ "spawn_seconds_median_max": [
+  0.0019319171551615,
+  0.0019319171551615
+ ],
+ "trap_seconds_median_max": null,
+ "ready_seconds_median_max": null,
+ "elapsed_max": 0.3055578749626875
+}
+exit=0
+$ ls docs/investigations/sav-51/outputs/latest
+harness-paused-0.45-x1.json
+harness-paused-0.45-x1.jsonl
+$ test -e docs/investigations/sav-51/outputs/override-check
+absent
+$ SAV51_OUT=docs/investigations/sav-51/outputs/override-check docs/investigations/sav-51/reproduce.sh harness paused 0.45 1
+== harness paused 0.45 1 2026-11-29T17:33:22Z load averages: 5.17 5.51 5.29 swap: total = 10240.00M  used = 8755.75M  free = 1484.25M  (encrypted)
+{
+ "mode": "paused",
+ "delay": 0.45,
+ "runs": 1,
+ "outcomes": {
+  "MediaToolError: slow_tool took longer than 0.3 s": 1
+ },
+ "deadline_during_cleanup": 0,
+ "returncodes": [
+  "-15"
+ ],
+ "trap_set_before_sigterm": 0,
+ "child_ready_before_sigterm": 0,
+ "sigkill_sent": 0,
+ "alive_after": 0,
+ "not_reaped": 0,
+ "spawn_seconds_median_max": [
+  0.0016672078054398298,
+  0.0016672078054398298
+ ],
+ "trap_seconds_median_max": null,
+ "ready_seconds_median_max": null,
+ "elapsed_max": 0.30461749993264675
+}
+exit=0
+$ ls docs/investigations/sav-51/outputs/override-check
+harness-paused-0.45-x1.json
+harness-paused-0.45-x1.jsonl
+# finished 2026-11-29T17:33:22Z

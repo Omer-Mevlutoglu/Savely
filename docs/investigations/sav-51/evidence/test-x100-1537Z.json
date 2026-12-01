@@ -1,0 +1,32 @@
+{
+ "mode": "test",
+ "delay": 0.0,
+ "runs": 100,
+ "outcomes": {
+  "TimeoutError": 92,
+  "MediaToolError: slow_tool took longer than 0.3 s": 8
+ },
+ "deadline_during_cleanup": 92,
+ "returncodes": [
+  "-15",
+  "-9"
+ ],
+ "trap_set_before_sigterm": 92,
+ "child_ready_before_sigterm": 85,
+ "sigkill_sent": 92,
+ "alive_after": 0,
+ "not_reaped": 0,
+ "spawn_seconds_median_max": [
+  0.0052043956238776445,
+  0.011051167035475373
+ ],
+ "trap_seconds_median_max": [
+  0.2145463228225708,
+  0.3035719394683838
+ ],
+ "ready_seconds_median_max": [
+  0.24509083398152143,
+  0.3359784169588238
+ ],
+ "elapsed_max": 1.1167871670331806
+}

@@ -7,6 +7,10 @@
 <p align="center">Search the posts you save on Instagram, in plain language.</p>
 
 <p align="center">
+  <a href="https://github.com/muhammederbay10/Savely/actions/workflows/ci.yml"><img src="https://github.com/muhammederbay10/Savely/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status"></a>
+</p>
+
+<p align="center">
   <a href="docs/ARCHITECTURE.md">Architecture</a>
   ·
   <a href="docs/decisions/">Decisions</a>

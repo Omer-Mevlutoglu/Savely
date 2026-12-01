@@ -326,6 +326,53 @@ async def test_deleting_a_user_deletes_their_items_and_message_ids(
 
 # --- saved_item: vector and keyword search --------------------------------------
 
+# Close to axis 0, far from axis 1.
+QUESTION = [0.9, 0.1, *([0.0] * (TEST_EMBEDDING_DIMENSION - 2))]
+# More neighbours than pgvector's default `hnsw.ef_search` (40) candidates.
+NEIGHBOUR_OWNERS = 5
+NEIGHBOURS_PER_OWNER = 20
+NEIGHBOUR_SPREAD = 0.0005
+# Leave the HNSW index as the only way to produce a distance order (SAV-52).
+PUSH_PLANNER_TO_VECTOR_INDEX = (
+    "SET LOCAL enable_seqscan = off",
+    "SET LOCAL enable_bitmapscan = off",
+    "SET LOCAL enable_sort = off",
+)
+
+
+def ranked_by_similarity(user: User) -> Select[uuid.UUID, list[float] | None]:
+    """The user's saves ranked as search ranks them: distance, then newest, then id.
+
+    The tie-breakers matter: Postgres can only serve this order by filtering the
+    user's rows first. A distance-only order could be served by the HNSW index,
+    which picks its candidates before the user filter (SAV-52, record 0014).
+    """
+    distance = SavedItem.embedding.op("<=>")(QUESTION)
+    return (
+        select(SavedItem.id, SavedItem.embedding)
+        .where(SavedItem.user_id == user.id)
+        .order_by(distance.asc().nulls_last(), SavedItem.saved_at.desc(), SavedItem.id.asc())
+    )
+
+
+def near_the_question(step: int) -> list[float]:
+    """A vector much nearer to the question than either of the user's saves."""
+    return [QUESTION[0], QUESTION[1], step * NEIGHBOUR_SPREAD, *QUESTION[3:]]
+
+
+async def add_neighbours_of_other_users(session: AsyncSession) -> None:
+    for owner_index in range(NEIGHBOUR_OWNERS):
+        owner = await add_user(session)
+        session.add_all(
+            reel_saved_by(
+                owner,
+                platform_post_id=f"neighbour-{step}",
+                embedding=near_the_question(owner_index * NEIGHBOURS_PER_OWNER + step),
+            )
+            for step in range(NEIGHBOURS_PER_OWNER)
+        )
+    await session.flush()
+
 
 async def test_items_are_ranked_by_embedding_similarity(db_session: AsyncSession) -> None:
     user = await add_user(db_session)
@@ -333,13 +380,24 @@ async def test_items_are_ranked_by_embedding_similarity(db_session: AsyncSession
     different = reel_saved_by(user, platform_post_id=OTHER_REEL_ID, embedding=unit_vector(1))
     db_session.add_all([different, similar])
     await db_session.flush()
-    question = [0.9, 0.1, *([0.0] * (TEST_EMBEDDING_DIMENSION - 2))]
 
-    ranked = await db_session.execute(
-        select(SavedItem.id, SavedItem.embedding)
-        .where(SavedItem.user_id == user.id)
-        .order_by(SavedItem.embedding.op("<=>")(question))
-    )
+    ranked = await db_session.execute(ranked_by_similarity(user))
+
+    assert ranked.all() == [(similar.id, unit_vector(0)), (different.id, unit_vector(1))]
+
+
+async def test_ranking_keeps_the_users_saves_among_nearer_saves_of_other_users(
+    db_session: AsyncSession,
+) -> None:
+    user = await add_user(db_session)
+    similar = reel_saved_by(user, embedding=unit_vector(0))
+    different = reel_saved_by(user, platform_post_id=OTHER_REEL_ID, embedding=unit_vector(1))
+    db_session.add_all([different, similar])
+    await add_neighbours_of_other_users(db_session)
+    for setting in PUSH_PLANNER_TO_VECTOR_INDEX:
+        await db_session.execute(text(setting))
+
+    ranked = await db_session.execute(ranked_by_similarity(user))
 
     assert ranked.all() == [(similar.id, unit_vector(0)), (different.id, unit_vector(1))]
 

@@ -1,0 +1,32 @@
+2026-11-29 16:29:31.557 UTC [9541] LOG:  automatic vacuum of table "savely_test_793e4a1486184c24a7aff386051aba95.public.saved_item": index scans: 1
+	pages: 94 removed, 0 remain, 94 scanned (100.00% of total)
+	tuples: 2214 removed, 0 remain, 0 are dead but not yet removable
+	removable cutoff: 21112, which was 1 XIDs old when operation ended
+	new relfrozenxid: 21112, which is 191 XIDs ahead of previous value
+	frozen: 0 pages from table (0.00% of total) had 0 tuples frozen
+	index scan needed: 94 pages from table (100.00% of total) had 2214 dead item identifiers removed
+	index "pk_saved_item": pages: 11 in total, 8 newly deleted, 8 currently deleted, 0 reusable
+	index "uq_saved_item_user_id_platform_platform_post_id": pages: 31 in total, 28 newly deleted, 28 currently deleted, 0 reusable
+	index "uq_saved_item_user_id_source_message_id": pages: 1 in total, 0 newly deleted, 0 currently deleted, 0 reusable
+--
+2026-11-29 16:30:01.201 UTC [9917] LOG:  automatic vacuum of table "savely_test_0d0d5da1670d493b97ad413b3db5e859.public.saved_item": index scans: 1
+	pages: 0 removed, 25 remain, 25 scanned (100.00% of total)
+	tuples: 676 removed, 0 remain, 0 are dead but not yet removable
+	removable cutoff: 22198, which was 8 XIDs old when operation ended
+	new relfrozenxid: 22198, which is 109 XIDs ahead of previous value
+	frozen: 0 pages from table (0.00% of total) had 0 tuples frozen
+	index scan needed: 25 pages from table (100.00% of total) had 676 dead item identifiers removed
+	index "pk_saved_item": pages: 7 in total, 0 newly deleted, 0 currently deleted, 0 reusable
+	index "uq_saved_item_user_id_platform_platform_post_id": pages: 11 in total, 6 newly deleted, 6 currently deleted, 0 reusable
+	index "uq_saved_item_user_id_source_message_id": pages: 1 in total, 0 newly deleted, 0 currently deleted, 0 reusable
+--
+2026-11-29 16:30:36.918 UTC [10361] LOG:  automatic vacuum of table "savely_test_a3b0643aa47d4a41a477b882bd41cc10.public.saved_item": index scans: 1
+	pages: 22 removed, 0 remain, 22 scanned (100.00% of total)
+	tuples: 601 removed, 0 remain, 0 are dead but not yet removable
+	removable cutoff: 23361, which was 6 XIDs old when operation ended
+	new relfrozenxid: 23361, which is 101 XIDs ahead of previous value
+	frozen: 0 pages from table (0.00% of total) had 0 tuples frozen
+	index scan needed: 22 pages from table (100.00% of total) had 601 dead item identifiers removed
+	index "pk_saved_item": pages: 5 in total, 2 newly deleted, 2 currently deleted, 0 reusable
+	index "uq_saved_item_user_id_platform_platform_post_id": pages: 10 in total, 7 newly deleted, 7 currently deleted, 0 reusable
+	index "uq_saved_item_user_id_source_message_id": pages: 1 in total, 0 newly deleted, 0 currently deleted, 0 reusable

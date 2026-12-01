@@ -1,0 +1,6 @@
+{
+  "error": {
+    "message": "Model not found: deepseek/deepseek-v4.1-flash-20260910",
+    "code": 404
+  }
+}

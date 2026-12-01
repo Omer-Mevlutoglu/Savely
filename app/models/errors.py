@@ -148,6 +148,8 @@ class ProviderPinViolationError(ModelResponseError):
         expected_provider: The provider name the pin expects.
         actual_provider: The other provider the evidence names; `None` if it
             names none.
+        actual_model: The other model id the evidence names; `None` if it
+            names none.
         problem: What is wrong with the evidence.
     """
 
@@ -158,6 +160,7 @@ class ProviderPinViolationError(ModelResponseError):
         model: str,
         expected_provider: str,
         actual_provider: str | None,
+        actual_model: str | None,
         problem: str,
     ) -> None:
         """Create the error.
@@ -167,9 +170,10 @@ class ProviderPinViolationError(ModelResponseError):
             model: The configured id of the model that was called.
             expected_provider: The provider name the pin expects.
             actual_provider: The other provider the evidence names, if any.
+            actual_model: The other model id the evidence names, if any.
             problem: What is wrong with the evidence, without response content.
         """
-        named = f" ('{actual_provider}')" if actual_provider is not None else ""
+        named = _named_in_evidence(actual_provider, actual_model)
         super().__init__(
             f"{operation} with {model} is not proven to be served by the pinned provider "
             f"'{expected_provider}': {problem}{named}",
@@ -178,7 +182,17 @@ class ProviderPinViolationError(ModelResponseError):
         )
         self.expected_provider = expected_provider
         self.actual_provider = actual_provider
+        self.actual_model = actual_model
         self.problem = problem
+
+
+def _named_in_evidence(provider: str | None, model: str | None) -> str:
+    named = [
+        f"{label} '{value}'"
+        for label, value in (("provider", provider), ("model", model))
+        if value is not None
+    ]
+    return f" ({', '.join(named)})" if named else ""
 
 
 class TranscriptionFailedError(ModelError):

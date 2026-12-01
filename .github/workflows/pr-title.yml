@@ -1,0 +1,34 @@
+# A pull request's title must follow Conventional Commits (AGENTS.md §2), with the
+# types this project uses, e.g. `feat: send each save note as a reply (SAV-41)`.
+name: PR title
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  pull-requests: read
+
+concurrency:
+  group: pr-title-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  title:
+    name: PR title
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check that the title follows Conventional Commits
+        # The title is passed as data, never pasted into the script.
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          pattern='^(feat|fix|docs|test|refactor|chore)(\([A-Za-z0-9._-]+\))?!?: [^[:space:]].*$'
+          if [[ "$TITLE" =~ $pattern ]]; then
+            echo "The title follows Conventional Commits."
+            exit 0
+          fi
+          echo "::error title=PR title::Start the title with feat:, fix:, docs:, test:, refactor: or chore: and a space, e.g. 'fix: keep the area of a place (SAV-49)'. See AGENTS.md §2."
+          exit 1

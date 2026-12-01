@@ -23,9 +23,11 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
+    "mutmut>=3.9",
     "mypy>=2.4",
     "pytest>=9.2",
     "pytest-asyncio>=1.5",
+    "pytest-cov>=7.1",
     "ruff>=0.17",
 ]
 
@@ -36,7 +38,8 @@ include = ["app*"]
 target-version = "py312"
 line-length = 100
 # Ruff also formats Python code blocks in Markdown. Docs keep their hand-aligned examples.
-extend-exclude = ["*.md"]
+# `mutants/` is mutmut's generated copy of the code (`make mutation`).
+extend-exclude = ["*.md", "mutants"]
 
 [tool.ruff.lint]
 select = [
@@ -80,3 +83,26 @@ addopts = "--strict-markers --strict-config -ra"
 markers = [
     "live: calls the real model provider and costs money. Skipped unless explicitly switched on (see docs/development.md).",
 ]
+
+# Coverage of `app/`, measured by `pytest --cov` (`make coverage`, and CI's pytest check).
+[tool.coverage.run]
+source = ["app"]
+branch = true
+
+[tool.coverage.report]
+# Line and branch coverage of app/ on main was 94.03% and 94.12% in two full runs with
+# every test service (decision record 0019). The margin is for code that only some runs
+# reach. Raise it when coverage grows; never lower it to let a change pass.
+fail_under = 93.8
+precision = 2
+show_missing = true
+
+# Mutation testing (`make mutation`, and the Mutation testing workflow).
+[tool.mutmut]
+source_paths = ["app/"]
+# Migrations run in a separate Alembic process, which never loads the mutated copy.
+do_not_mutate = ["app/db/migrations/*"]
+# Files the tests read next to the code. mutmut already copies tests/ and pyproject.toml.
+# .github/: the CI helper tests read the workflows of the tree under test
+# (tests/scripts/test_mutation_copy.py).
+also_copy = ["alembic.ini", "Dockerfile", ".env.example", "docs/", "scripts/", "evals/", ".github/"]

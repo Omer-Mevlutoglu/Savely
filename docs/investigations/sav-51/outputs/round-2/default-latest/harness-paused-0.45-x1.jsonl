@@ -1,0 +1,1 @@
+{"mode": "paused", "delay": 0.45, "pid": 81421, "spawned": 0.0019319171551615, "trap_set": null, "child_ready": null, "continued": null, "sigterm_sent": 0.30385700007900596, "sigkill_sent": null, "returncode": -15, "outcome": "MediaToolError: slow_tool took longer than 0.3 s", "deadline_during_cleanup": false, "elapsed": 0.3055578749626875, "reaped": true, "alive_after": false}

@@ -522,7 +522,8 @@ Savely/
   docker-compose.yml
   alembic.ini               # Alembic configuration
   Dockerfile                # image of the API and the indexing worker (with ffmpeg)
-  Makefile                  # fmt, lint, typecheck, test, up
+  Makefile                  # fmt, lint, typecheck, test, coverage, mutation, up
+  .github/workflows/        # CI: ruff, mypy, pytest with coverage, PR title, mutation testing (record 0019)
   pyproject.toml
   README.md                 # product front page for visitors
   assets/                   # the logo

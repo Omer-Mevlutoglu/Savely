@@ -1,0 +1,286 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.12.15, pytest-9.2.0, pluggy-1.7.0 -- <worktrees>/sav-51-media-timeout-investigation/.venv/bin/python
+rootdir: <worktrees>/sav-51-media-timeout-investigation
+configfile: pyproject.toml
+plugins: anyio-4.16.0, asyncio-1.5.0
+asyncio: mode=Mode.AUTO, debug=False, asyncio_default_fixture_loop_scope=function, asyncio_default_test_loop_scope=function
+collecting ... collected 12 items / 7 deselected / 5 selected
+
+tests/pipeline/media/test_media.py::test_a_run_cancelled_by_its_deadline_leaves_no_live_tool[terminates] FAILED [ 20%]
+tests/pipeline/media/test_media.py::test_a_run_cancelled_by_its_deadline_leaves_no_live_tool[needs-kill] PASSED [ 40%]
+tests/pipeline/media/test_media.py::test_a_cancelled_task_stops_the_tool_and_stays_cancelled PASSED [ 60%]
+tests/pipeline/media/test_media.py::test_a_run_past_the_tool_timeout_stops_the_tool PASSED [ 80%]
+tests/pipeline/media/test_media.py::test_a_cancellation_during_timeout_cleanup_still_kills_and_reaps_the_tool FAILED [100%]
+
+=================================== FAILURES ===================================
+_____ test_a_run_cancelled_by_its_deadline_leaves_no_live_tool[terminates] _____
+
+tmp_path = PosixPath('<tmp>/multica-claude-warm-1443153229/tmp/pytest-of-<user>/pytest-1/test_a_run_cancelled_by_its_de0')
+ignore_terminate = False
+
+    @pytest.mark.parametrize("ignore_terminate", [False, True], ids=["terminates", "needs-kill"])
+    async def test_a_run_cancelled_by_its_deadline_leaves_no_live_tool(
+        tmp_path: Path, ignore_terminate: bool
+    ) -> None:
+        program, pid_file, marker = slow_tool(tmp_path, ignore_terminate=ignore_terminate)
+        tools = tool_runner(program, timeout_seconds=60)
+    
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(DEADLINE_SECONDS):
+                await tools.probe(tmp_path / "clip.mp4")
+    
+>       pid = await wait_for_pid(pid_file)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/pipeline/media/test_media.py:196: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/pipeline/media/test_media.py:182: in wait_for_pid
+    return await asyncio.to_thread(read_pid, pid_file)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+func = <function read_pid at 0x109bd4680>
+args = (PosixPath('<tmp>/multica-claude-warm-1443153229/tmp/pytest-of-<user>/pytest-1/test_a_run_cancelled_by_its_de0/tool.pid'),)
+kwargs = {}
+
+    async def to_thread(func, /, *args, **kwargs):
+        """Asynchronously run function *func* in a separate thread.
+    
+        Any *args and **kwargs supplied for this function are directly passed
+        to *func*. Also, the current :class:`contextvars.Context` is propagated,
+        allowing context variables from the main thread to be accessed in the
+        separate thread.
+    
+        Return a coroutine that can be awaited to get the eventual result of *func*.
+        """
+        loop = events.get_running_loop()
+        ctx = contextvars.copy_context()
+        func_call = functools.partial(ctx.run, func, *args, **kwargs)
+>       return await loop.run_in_executor(None, func_call)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       TimeoutError: the tool never recorded its pid
+
+../../../../../.local/share/uv/python/cpython-3.12.15-macos-aarch64-none/lib/python3.12/asyncio/threads.py:25: TimeoutError
+__ test_a_cancellation_during_timeout_cleanup_still_kills_and_reaps_the_tool ___
+
+fut = <coroutine object Process.communicate at 0x109c1ac50>, timeout = 0.3
+
+    async def wait_for(fut, timeout):
+        """Wait for the single Future or coroutine to complete, with timeout.
+    
+        Coroutine will be wrapped in Task.
+    
+        Returns result of the Future or coroutine.  When a timeout occurs,
+        it cancels the task and raises TimeoutError.  To avoid the task
+        cancellation, wrap it in shield().
+    
+        If the wait is cancelled, the task is also cancelled.
+    
+        If the task suppresses the cancellation and returns a value instead,
+        that value is returned.
+    
+        This function is a coroutine.
+        """
+        # The special case for timeout <= 0 is for the following case:
+        #
+        # async def test_waitfor():
+        #     func_started = False
+        #
+        #     async def func():
+        #         nonlocal func_started
+        #         func_started = True
+        #
+        #     try:
+        #         await asyncio.wait_for(func(), 0)
+        #     except asyncio.TimeoutError:
+        #         assert not func_started
+        #     else:
+        #         assert False
+        #
+        # asyncio.run(test_waitfor())
+    
+    
+        if timeout is not None and timeout <= 0:
+            fut = ensure_future(fut)
+    
+            if fut.done():
+                return fut.result()
+    
+            await _cancel_and_wait(fut)
+            try:
+                return fut.result()
+            except exceptions.CancelledError as exc:
+                raise TimeoutError from exc
+    
+        async with timeouts.timeout(timeout):
+>           return await fut
+                   ^^^^^^^^^
+
+../../../../../.local/share/uv/python/cpython-3.12.15-macos-aarch64-none/lib/python3.12/asyncio/tasks.py:520: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+../../../../../.local/share/uv/python/cpython-3.12.15-macos-aarch64-none/lib/python3.12/asyncio/subprocess.py:201: in communicate
+    stdin, stdout, stderr = await tasks.gather(stdin, stdout, stderr)
+                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../../../.local/share/uv/python/cpython-3.12.15-macos-aarch64-none/lib/python3.12/asyncio/subprocess.py:181: in _read_stream
+    output = await stream.read()
+             ^^^^^^^^^^^^^^^^^^^
+../../../../../.local/share/uv/python/cpython-3.12.15-macos-aarch64-none/lib/python3.12/asyncio/streams.py:706: in read
+    block = await self.read(self._limit)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../../../.local/share/uv/python/cpython-3.12.15-macos-aarch64-none/lib/python3.12/asyncio/streams.py:713: in read
+    await self._wait_for_data('read')
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <StreamReader eof transport=<_UnixReadPipeTransport closed fd=15 closed>>
+func_name = 'read'
+
+    async def _wait_for_data(self, func_name):
+        """Wait until feed_data() or feed_eof() is called.
+    
+        If stream was paused, automatically resume it.
+        """
+        # StreamReader uses a future to link the protocol feed_data() method
+        # to a read coroutine. Running two read coroutines at the same time
+        # would have an unexpected behaviour. It would not possible to know
+        # which coroutine would get the next data.
+        if self._waiter is not None:
+            raise RuntimeError(
+                f'{func_name}() called while another coroutine is '
+                f'already waiting for incoming data')
+    
+        assert not self._eof, '_wait_for_data after EOF'
+    
+        # Waiting for data while paused will make deadlock, so prevent it.
+        # This is essential for readexactly(n) for case when n > self._limit.
+        if self._paused:
+            self._paused = False
+            self._transport.resume_reading()
+    
+        self._waiter = self._loop.create_future()
+        try:
+>           await self._waiter
+E           asyncio.exceptions.CancelledError
+
+../../../../../.local/share/uv/python/cpython-3.12.15-macos-aarch64-none/lib/python3.12/asyncio/streams.py:545: CancelledError
+
+The above exception was the direct cause of the following exception:
+
+self = <app.pipeline.media.tools.FfmpegMediaTools object at 0x109bea900>
+program = '<tmp>/multica-claude-warm-1443153229/tmp/pytest-of-<user>/pytest-1/test_a_cancellation_during_tim0/slow_tool'
+arguments = ('-v', 'error', '-show_entries', 'stream=codec_type:format=duration', '-of', 'json', ...)
+
+    async def _run(self, program: str, *arguments: str) -> bytes:
+        name = Path(program).name
+        try:
+            process = await asyncio.create_subprocess_exec(
+                program,
+                *arguments,
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+        except OSError as error:
+            raise MediaToolStartError(
+                f"{name} could not be started ({type(error).__name__})"
+            ) from error
+        try:
+>           output, _ = await asyncio.wait_for(process.communicate(), self._timeout_seconds)
+                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+app/pipeline/media/tools.py:286: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+../../../../../.local/share/uv/python/cpython-3.12.15-macos-aarch64-none/lib/python3.12/asyncio/tasks.py:519: in wait_for
+    async with timeouts.timeout(timeout):
+               ^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <Timeout [expired]>
+exc_type = <class 'asyncio.exceptions.CancelledError'>
+exc_val = CancelledError(), exc_tb = <traceback object at 0x109c80240>
+
+    async def __aexit__(
+        self,
+        exc_type: Optional[Type[BaseException]],
+        exc_val: Optional[BaseException],
+        exc_tb: Optional[TracebackType],
+    ) -> Optional[bool]:
+        assert self._state in (_State.ENTERED, _State.EXPIRING)
+    
+        if self._timeout_handler is not None:
+            self._timeout_handler.cancel()
+            self._timeout_handler = None
+    
+        if self._state is _State.EXPIRING:
+            self._state = _State.EXPIRED
+    
+            if self._task.uncancel() <= self._cancelling and exc_type is exceptions.CancelledError:
+                # Since there are no new cancel requests, we're
+                # handling this.
+>               raise TimeoutError from exc_val
+E               TimeoutError
+
+../../../../../.local/share/uv/python/cpython-3.12.15-macos-aarch64-none/lib/python3.12/asyncio/timeouts.py:115: TimeoutError
+
+The above exception was the direct cause of the following exception:
+
+tmp_path = PosixPath('<tmp>/multica-claude-warm-1443153229/tmp/pytest-of-<user>/pytest-1/test_a_cancellation_during_tim0')
+
+    async def test_a_cancellation_during_timeout_cleanup_still_kills_and_reaps_the_tool(
+        tmp_path: Path,
+    ) -> None:
+        # The tool times out at 0.3 s; while it is being stopped (SIGTERM, refused, then
+        # a wait of up to 0.8 s before SIGKILL), the run's deadline cancels at 0.5 s.
+        program, pid_file, marker = slow_tool(tmp_path, ignore_terminate=True)
+        tools = FfmpegMediaTools(
+            ffmpeg_path=str(program),
+            ffprobe_path=str(program),
+            timeout_seconds=0.3,
+            stop_timeout_seconds=0.8,
+        )
+        started = time.monotonic()
+    
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(DEADLINE_SECONDS):
+>               await tools.probe(tmp_path / "clip.mp4")
+
+tests/pipeline/media/test_media.py:250: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+app/pipeline/media/tools.py:168: in probe
+    output = await self._run(
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <app.pipeline.media.tools.FfmpegMediaTools object at 0x109bea900>
+program = '<tmp>/multica-claude-warm-1443153229/tmp/pytest-of-<user>/pytest-1/test_a_cancellation_during_tim0/slow_tool'
+arguments = ('-v', 'error', '-show_entries', 'stream=codec_type:format=duration', '-of', 'json', ...)
+
+    async def _run(self, program: str, *arguments: str) -> bytes:
+        name = Path(program).name
+        try:
+            process = await asyncio.create_subprocess_exec(
+                program,
+                *arguments,
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+        except OSError as error:
+            raise MediaToolStartError(
+                f"{name} could not be started ({type(error).__name__})"
+            ) from error
+        try:
+            output, _ = await asyncio.wait_for(process.communicate(), self._timeout_seconds)
+        except TimeoutError as error:
+            await self._stop_even_if_cancelled(process, name)
+>           raise MediaToolError(f"{name} took longer than {self._timeout_seconds} s") from error
+E           app.pipeline.media.tools.MediaToolError: slow_tool took longer than 0.3 s
+
+app/pipeline/media/tools.py:289: MediaToolError
+SAV51-STARTUP-DELAY 0.45
+SAV51-DELAYED pid 65184: continued after 0.451 s
+SAV51-DELAYED pid 65213: continued after 0.451 s
+SAV51-DELAYED pid 65241: continued after 0.452 s
+SAV51-DELAYED pid 65242: continued after 0.451 s
+=========================== short test summary info ============================
+FAILED tests/pipeline/media/test_media.py::test_a_run_cancelled_by_its_deadline_leaves_no_live_tool[terminates]
+FAILED tests/pipeline/media/test_media.py::test_a_cancellation_during_timeout_cleanup_still_kills_and_reaps_the_tool
+================== 2 failed, 3 passed, 7 deselected in 9.45s ===================

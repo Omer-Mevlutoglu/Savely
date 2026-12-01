@@ -14,5 +14,10 @@ dist/
 .pytest_cache/
 .ruff_cache/
 
+# Coverage data (`make coverage`) and mutmut's working copy (`make mutation`)
+.coverage
+.coverage.*
+/mutants/
+
 # Local media store of the indexing pipeline (MEDIA_STORAGE_DIR)
 /media/
