@@ -2,8 +2,8 @@
 
 The steps (`docs/ARCHITECTURE.md` §3.3): fetch → classify → speech-to-text →
 extract (with the escalation) → normalize → embed, then the item is `done` and
-the save confirmation is sent. Resolving entities (SAV-15) will go between
-normalize and embed.
+the save note the extraction wrote is sent. Resolving entities (SAV-15) will go
+between normalize and embed.
 
 **Status:** `pending → enriching → done | failed`. `needs_user` is set by the
 resolver's "which one?" question (SAV-15).
@@ -404,12 +404,12 @@ class ItemIndexer:
         transcript = await self._transcribe(run, media)
         post = PostText(caption, collection, transcript)
         extraction = await self._extract(run, classification, post, media)
-        summary, category = await self._normalize(run, classification, extraction)
+        summary = await self._normalize(run, classification, extraction)
         await self._embed(run, summary, transcript)
         await self._finish(
             run, media, classification, extraction, has_speech=transcript is not None
         )
-        await self._confirm(run, event, category)
+        await self._confirm(run, event, extraction)
 
     async def _fetch(self, run: _Run, event: CaptureEvent) -> StoredMedia:
         output = run.resume(Step.FETCH)
@@ -487,7 +487,12 @@ class ItemIndexer:
         output = run.resume(Step.EXTRACT)
         if output is not None:
             return ExtractionResult.from_output(output)
-        extraction = await self._steps.extractor.extract(classification.type_name, post, media)
+        async with self._sessions() as session:
+            # The save note is written in the language the user last wrote in (record 0021).
+            language = await language_of(session, run.user_id)
+        extraction = await self._steps.extractor.extract(
+            classification.type_name, post, media, note_language=language
+        )
         run.count(extraction.costs)
         async with self._locked(run) as (session, _):
             await record_step(
@@ -501,14 +506,14 @@ class ItemIndexer:
 
     async def _normalize(
         self, run: _Run, classification: Classification, extraction: ExtractionResult
-    ) -> tuple[str, str]:
+    ) -> str:
         output = run.resume(Step.NORMALIZE)
         if output is not None:
             async with self._sessions() as session:
                 item = await load_item(session, run.item_id)
-            if item is None or item.summary is None or item.category is None:
+            if item is None or item.summary is None:
                 raise _ItemGoneError
-            return item.summary, item.category
+            return item.summary
         schema = self._registry.extraction_schema(classification.type_name)
         document = copy.deepcopy(extraction.document)
         open_values = find_open_values(schema, document)
@@ -537,7 +542,7 @@ class ItemIndexer:
         await self._steps.normalizer.verify_aliases(
             normalization.confident_alias_ids(self._alias_min_probability)
         )
-        return values.summary, values.category
+        return values.summary
 
     async def _embed(self, run: _Run, summary: str, transcript: str | None) -> None:
         if run.resume(Step.EMBED) is not None:
@@ -581,12 +586,11 @@ class ItemIndexer:
             },
         )
 
-    async def _confirm(self, run: _Run, event: CaptureEvent, category: str) -> None:
+    async def _confirm(self, run: _Run, event: CaptureEvent, extraction: ExtractionResult) -> None:
         if run.resume(Step.CONFIRM) is not None:
             return
         async with self._locked(run) as (session, item):
             recipient = await recipient_of(session, run.user_id, event.platform)
-            language = await language_of(session, run.user_id)
             collection = item.collection
             source_message_id = item.source_message_id
             # Read and marked under the owner's row lock: a collection the chat
@@ -600,8 +604,8 @@ class ItemIndexer:
             )
         confirmation = await self._steps.confirmer.confirm(
             recipient_id=recipient,
-            language=language,
-            category=category,
+            note=extraction.save_note,
+            note_language=extraction.note_language,
             collection=collection,
             source_message_id=source_message_id,
             last_user_message_at=event.received_at,
@@ -626,6 +630,7 @@ class ItemIndexer:
                 "saved_item_id": str(run.item_id),
                 "status": confirmation.status,
                 "reason": confirmation.reason,
+                "note_problem": confirmation.note_problem,
             },
         )
 
