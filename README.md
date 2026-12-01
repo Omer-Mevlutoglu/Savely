@@ -18,6 +18,10 @@
   <a href="docs/development.md">Development</a>
 </p>
 
+<p align="center">
+  <img src="./assets/savely-showcase.png" alt="Two phones showing Savely in Instagram DMs: reels saved to a collection and confirmed by the bot, and a question about places saved in Beşiktaş answered from the user's saves" width="640">
+</p>
+
 You save posts on Instagram all the time: a restaurant to try, a movie to watch, a study tip. Instagram lets you sort them into collections, but you can't search or filter inside them. Standing in a new neighbourhood, you can't ask "which restaurants did I save around here?". So the saves pile up and get forgotten.
 
 Savely is a chat agent for the things you save. Create a collection on Instagram, turn on *Collaborative* and add Savely, then keep saving reels and posts into it as you always do. Every save reaches Savely, which works out what it's about and remembers it. You can add Savely to as many collections as you like. Later you ask in plain language, in any language, and it answers from your own saves, with links.
