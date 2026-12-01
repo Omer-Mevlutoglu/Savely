@@ -29,7 +29,7 @@ The catalog lists modalities per model, not per endpoint, so it cannot show whic
 
 `scripts/spikes/video_models` ([README](../../scripts/spikes/README.md#video_models-which-video-model-for-the-escalation-sav-61)) runs production's own extract step, unchanged. A stand-in text model names nothing, so every case escalates. The candidate is the escalation model, built by `app.models.factory` with production's settings from `.env.example`, and a wrapper keeps its own reply. Every model therefore gets the same wording, the type's schema, the caption, transcript and collection, temperature 0, the 2,000-token limit and the 60 s time limit. Each case goes to each model 3 times, with no retry. Models without audio still get the speech through the transcript.
 
-Scores per model: the named thing correct, hallucinated names, the category correct, the area correct, invalid or empty output, the error rate, median and 90th-percentile latency, the charge per save, the cases that ended the same way in all 3 runs, and the providers that served it. The type is an input (the decision model's job), so it is not scored.
+Scores per model: the named thing correct, hallucinated names (automatic for mentions; by hand for free text, otherwise reported as pending), the category correct, the area correct, invalid or empty output, the error rate, median and 90th-percentile latency, the charge per save (answered and invalid replies, with requests kept at their estimates counted next to it), the cases that ended the same way in all 3 runs, and the providers that served it. The type is an input (the decision model's job), so it is not scored.
 
 The cases are 15 to 20 of Muhammed's own saves, labelled by Claude and corrected by Muhammed. The videos, labels and reports stay outside the repository.
 
@@ -39,6 +39,11 @@ The spike changes no production code: SAV-45 is open on the same extract step. W
 
 1. **Only `place` and `movie` posts can be cases.** Production calls the video model only for a type with a resolver whose text named nothing. Sport (a team or a player), music and other posts without a built-in type never reach it, so the spike refuses them. Measuring those needs the escalation to run for other types, which is the later pipeline-tool ticket.
 2. **DeepSeek gets one picture, not separate frames.** The escalation sends exactly one media part. The 8 frames therefore travel as one JPEG grid, taken at the middle of 8 equal stretches, the same in every run. Separate frames would need the extract step to accept several media parts.
+
+### What the measurement can't see yet
+
+1. **Hallucinated names in free-text answers need a person.** A place's or movie's answer lists its names in mentions, so an invented one is caught automatically. A post without a type gets free text only. There, a team or player named in any sentence can only be told by a person reading it, so those checks stay **pending**: reported as unscored, never as clean, until a judgment file is applied with `--rescore`. No model judges them. Today this only matters once such posts can be sent (gap 1 above).
+2. **The charge of a reply that is not JSON is lost inside the provider client.** `ChatCompletionsGenerator.generate` raises `SchemaOutputError` for a reply whose content is not a JSON object, and `ModelError` carries no usage. The spike therefore keeps that request at its estimate, marked `unavailable`. It is never dropped, but it isn't the real charge either. A reply that is valid JSON but breaks the schema keeps its charge. The smallest change that would close this: an optional `cost_usd` on `ModelResponseError`, which `ChatCompletionsGenerator` fills from `usage.cost` whenever it rejects a reply whose body it read (`SchemaOutputError`, a missing message, a provider error in the reply). The spike would then read it from the error. That is about 15 lines in `app/models/errors.py` and `app/models/clients/chat_completions.py`, plus a test. It isn't made here: it changes the provider interface, and `app/models/errors.py` is also changed by SAV-45.
 
 ## Results
 
@@ -57,6 +62,6 @@ Pending Muhammed's choice. Once made, `.env.example`'s `ESCALATION_MODEL` and th
 
 ## Consequences
 
-- No production code changes for the comparison.
+- No production code changes for the comparison. Two measurement gaps (above) wait for decisions: free-text name checks need a person, and the charge of a reply that is not JSON needs the provider-interface change described.
 - The live run costs money and needs Muhammed's approval of an amount on SAV-61. The spike refuses to run without `--spend-cap`, and refuses in CI.
 - The comparison covers what production escalates today. Sport, music and other untyped posts wait for the pipeline-tool ticket.

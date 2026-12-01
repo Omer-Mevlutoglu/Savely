@@ -24,6 +24,12 @@ requests are in flight at the same time.
 Each request's worst-case cost is set aside in the spending ledger before it is
 sent, and replaced by the charge OpenRouter reports. A request that fails, is
 cancelled or reports no charge stays counted at its estimate.
+
+**Charges of rejected replies.** A reply that is valid JSON but breaks the
+type's schema still reaches the recorder, so its charge is kept and counted. A
+reply that is not JSON at all is rejected inside the provider client
+(`SchemaOutputError`), which carries no usage, so its charge is unavailable
+here: it stays counted at its estimate, marked `UNAVAILABLE`, never dropped.
 """
 
 import asyncio
@@ -75,6 +81,23 @@ _NOTHING_NAMED_ANSWER: dict[str, object] = {
 }
 
 
+class ChargeSource(StrEnum):
+    """Where an attempt's cost comes from.
+
+    Attributes:
+        REPORTED: OpenRouter's `usage.cost` on the reply.
+        NOT_REPORTED: A reply came back without a usable `usage.cost`; the
+            ledger keeps the request's estimate.
+        UNAVAILABLE: No reply reached the spike: the call failed, or the
+            provider client rejected the reply and its usage with it. The
+            ledger keeps the request's estimate.
+    """
+
+    REPORTED = "reported"
+    NOT_REPORTED = "not_reported"
+    UNAVAILABLE = "unavailable"
+
+
 class AttemptOutcome(StrEnum):
     """How one request ended.
 
@@ -99,7 +122,8 @@ class Attempt:
         run: Which of the runs, from 1.
         outcome: How it ended.
         latency_seconds: The candidate's call, from sending to the reply or the failure.
-        cost_usd: What OpenRouter charged; `None` if it reported nothing usable.
+        cost_usd: What OpenRouter charged; `None` unless `charge` is `REPORTED`.
+        charge: Where the cost comes from.
         served_model: The model id OpenRouter reported, such as a dated id.
         provider: The upstream provider OpenRouter's routing metadata names.
         error: The error's class and message for a failure. These messages
@@ -114,6 +138,7 @@ class Attempt:
     outcome: AttemptOutcome
     latency_seconds: float
     cost_usd: float | None
+    charge: ChargeSource
     served_model: str | None
     provider: str | None
     error: str | None
@@ -226,7 +251,7 @@ def estimate_request_usd(
     Returns:
         The estimate in US dollars.
     """
-    schema = CONTENT_TYPES.extraction_schema(case.expected.type).model_json_schema()
+    schema = CONTENT_TYPES.extraction_schema(case.expected.type_name).model_json_schema()
     text = (
         PIPELINE_PROMPTS.extraction_system,
         PIPELINE_PROMPTS.escalation_system,
@@ -357,7 +382,7 @@ async def _send(setup: ComparisonSetup, request: _Request, ledger: SpendLedger) 
     post = PostText(caption=case.caption, collection=case.collection, transcript=case.transcript)
     try:
         result = await extractor.extract(
-            case.expected.type, post, request.stored[model.media_input]
+            case.expected.type_name, post, request.stored[model.media_input]
         )
     except ModelResponseError as error:
         attempt = _failed(request, AttemptOutcome.INVALID_OUTPUT, recorder, error)
@@ -383,7 +408,7 @@ async def _send(setup: ComparisonSetup, request: _Request, ledger: SpendLedger) 
 
 
 def _answered(request: _Request, recorder: RecordingGenerator, reply: GenerationResult) -> Attempt:
-    schema = CONTENT_TYPES.extraction_schema(request.case.expected.type)
+    schema = CONTENT_TYPES.extraction_schema(request.case.expected.type_name)
     # The step already checked this reply against the schema; this only reads it.
     answer = schema.model_validate(reply.structured).model_dump(mode="json")
     return Attempt(
@@ -393,6 +418,7 @@ def _answered(request: _Request, recorder: RecordingGenerator, reply: Generation
         outcome=AttemptOutcome.ANSWERED,
         latency_seconds=recorder.latency_seconds,
         cost_usd=reply.cost_usd,
+        charge=_charge_source(reply),
         served_model=reply.model,
         provider=reply.provider,
         error=None,
@@ -413,9 +439,16 @@ def _failed(
         outcome=outcome,
         latency_seconds=recorder.latency_seconds,
         cost_usd=reply.cost_usd if reply is not None else None,
+        charge=_charge_source(reply),
         served_model=reply.model if reply is not None else None,
         provider=reply.provider if reply is not None else None,
         error=f"{type(error).__name__}: {error}",
         answer=None,
         score=None,
     )
+
+
+def _charge_source(reply: GenerationResult | None) -> ChargeSource:
+    if reply is None:
+        return ChargeSource.UNAVAILABLE
+    return ChargeSource.NOT_REPORTED if reply.cost_usd is None else ChargeSource.REPORTED

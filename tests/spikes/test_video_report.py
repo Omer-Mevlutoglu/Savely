@@ -4,8 +4,8 @@ import pytest
 
 from scripts.spikes.video_models.cases import NONE_LABEL, VideoCase
 from scripts.spikes.video_models.report import Rate, RunInfo, render_report, summarize
-from scripts.spikes.video_models.runner import Attempt, AttemptOutcome
-from scripts.spikes.video_models.scoring import AnswerScore
+from scripts.spikes.video_models.runner import Attempt, AttemptOutcome, ChargeSource
+from scripts.spikes.video_models.scoring import AnswerScore, NameCheck
 from scripts.spikes.video_models.settings import BASELINE_MODEL_ID, CANDIDATE_MODELS
 from tests.spikes.video_support import case_line
 
@@ -14,11 +14,33 @@ NAMED = VideoCase.model_validate(case_line(Path("/m/named.mp4"), case_id="named"
 UNNAMED = VideoCase.model_validate(
     case_line(Path("/m/unnamed.mp4"), case_id="unnamed", name=NONE_LABEL, area=NONE_LABEL)
 )
+GENERIC = VideoCase.model_validate(
+    case_line(
+        Path("/m/match.mp4"),
+        case_id="match",
+        type_name="none",
+        name=NONE_LABEL,
+        area=NONE_LABEL,
+        category=("football",),
+    )
+)
 RIGHT = AnswerScore(
-    name_correct=True, hallucinated_name=None, category_correct=True, area_correct=True
+    name_correct=True,
+    hallucinated_name=NameCheck.NOT_APPLICABLE,
+    category_correct=True,
+    area_correct=True,
 )
 INVENTED = AnswerScore(
-    name_correct=None, hallucinated_name=True, category_correct=False, area_correct=None
+    name_correct=None,
+    hallucinated_name=NameCheck.INVENTED,
+    category_correct=False,
+    area_correct=None,
+)
+PENDING = AnswerScore(
+    name_correct=None,
+    hallucinated_name=NameCheck.PENDING,
+    category_correct=True,
+    area_correct=None,
 )
 
 
@@ -30,7 +52,10 @@ def attempt(
     *,
     latency: float = 1.0,
     cost: float | None = None,
+    charge: ChargeSource | None = None,
 ) -> Attempt:
+    if charge is None:
+        charge = ChargeSource.REPORTED if cost is not None else ChargeSource.NOT_REPORTED
     return Attempt(
         case_id=case_id,
         model_id=MODEL,
@@ -38,6 +63,7 @@ def attempt(
         outcome=outcome,
         latency_seconds=latency,
         cost_usd=cost,
+        charge=charge,
         served_model=MODEL,
         provider="Google AI Studio" if outcome is AttemptOutcome.ANSWERED else None,
         error="ModelUnavailableError: HTTP 503" if outcome is AttemptOutcome.ERROR else None,
@@ -49,7 +75,7 @@ def attempt(
 ATTEMPTS = [
     attempt("named", 1, AttemptOutcome.ANSWERED, RIGHT, latency=2.0, cost=0.002),
     attempt("named", 2, AttemptOutcome.ANSWERED, RIGHT, latency=4.0, cost=0.004),
-    attempt("named", 3, AttemptOutcome.ERROR, latency=60.0),
+    attempt("named", 3, AttemptOutcome.ERROR, latency=60.0, charge=ChargeSource.UNAVAILABLE),
     attempt("unnamed", 1, AttemptOutcome.ANSWERED, INVENTED, latency=3.0),
     attempt("unnamed", 2, AttemptOutcome.INVALID_OUTPUT, latency=5.0),
     attempt("unnamed", 3, AttemptOutcome.ANSWERED, INVENTED, latency=1.0, cost=0.003),
@@ -74,7 +100,7 @@ def test_latency_leaves_out_failed_calls_and_cost_is_per_answered_save() -> None
     assert summary.median_latency_seconds == 3.0
     assert summary.slow_latency_seconds == 5.0
     assert summary.mean_cost_usd == pytest.approx(0.003)
-    assert summary.unpriced_answers == 1
+    assert summary.counted_at_estimate == 3
     assert summary.providers == ("Google AI Studio",)
 
 
@@ -111,3 +137,32 @@ def test_the_report_has_a_row_per_model_the_cases_and_the_failures() -> None:
     assert "ModelUnavailableError: HTTP 503" in report
     assert "stopped early" in report
     assert "- Charged this run: $0.00900" in report
+
+
+def test_a_charged_invalid_reply_counts_in_the_cost_per_save() -> None:
+    attempts = [
+        attempt("named", 1, AttemptOutcome.ANSWERED, RIGHT, cost=0.002),
+        attempt("named", 2, AttemptOutcome.INVALID_OUTPUT, cost=0.04),
+        attempt("named", 3, AttemptOutcome.INVALID_OUTPUT, charge=ChargeSource.UNAVAILABLE),
+    ]
+
+    summary = summarize(MODEL, [NAMED], attempts)
+
+    assert summary.mean_cost_usd == pytest.approx(0.021)
+    assert summary.counted_at_estimate == 1
+
+
+def test_a_pending_name_check_is_shown_as_unscored_and_never_as_clean() -> None:
+    attempts = [
+        attempt("match", 1, AttemptOutcome.ANSWERED, PENDING),
+        attempt("match", 2, AttemptOutcome.ANSWERED, INVENTED),
+    ]
+    info = RunInfo(prompts_version="v", runs_per_case=2, spend_lines=(), finished=True)
+
+    summary = summarize(MODEL, [GENERIC], attempts)
+    report = render_report(CANDIDATE_MODELS, [GENERIC], attempts, info)
+
+    assert summary.hallucinated_name == Rate(1, 1)
+    assert summary.pending_name_checks == 1
+    assert "| 1/1 (100%), 1 pending |" in report
+    assert "| match | `google/gemini-3.5-flash-lite` | 1 |" in report

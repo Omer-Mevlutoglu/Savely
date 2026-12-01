@@ -3,8 +3,13 @@
 Every candidate is called with the settings production uses by default: the
 OpenRouter base URL, the escalation time limit, the extraction temperature and
 output limit. They are read from the committed `.env.example` and checked by
-the application's own settings classes. Neither the environment nor `.env` is
-read: `model_validate` skips pydantic-settings' sources.
+the application's own settings classes.
+
+**Only the committed values count.** The settings are built with subclasses
+whose only source is the values passed in: pydantic-settings' environment,
+`.env` and secrets-folder sources are switched off. A setting missing from
+`.env.example` is therefore a validation error, never filled in from the
+environment, and the environment can't change a supplied value.
 
 Only three values differ from `.env.example`: the API key (from the
 environment, live runs only), the escalation model (the candidate) and the
@@ -13,6 +18,8 @@ attempts per request (one, so every failure shows).
 
 from pathlib import Path
 
+from pydantic_settings import BaseSettings, PydanticBaseSettingsSource
+
 from app.config.models import ModelSettings
 from app.config.pipeline import PipelineSettings
 from scripts.spikes.video_models.settings import MAX_ATTEMPTS, REPOSITORY_ROOT
@@ -20,6 +27,38 @@ from scripts.spikes.video_models.settings import MAX_ATTEMPTS, REPOSITORY_ROOT
 ENV_EXAMPLE = REPOSITORY_ROOT / ".env.example"
 _COMMENT = "#"
 _ASSIGNMENT = "="
+
+
+class _CommittedModelSettings(ModelSettings):
+    """`ModelSettings` built from the values passed in, and nothing else."""
+
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        """Keep only the values passed in; drop the environment, `.env` and secrets."""
+        return (init_settings,)
+
+
+class _CommittedPipelineSettings(PipelineSettings):
+    """`PipelineSettings` built from the values passed in, and nothing else."""
+
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        """Keep only the values passed in; drop the environment, `.env` and secrets."""
+        return (init_settings,)
 
 
 def env_example_values(path: Path = ENV_EXAMPLE) -> dict[str, str]:
@@ -55,7 +94,7 @@ def candidate_model_settings(api_key: str, escalation_model: str) -> ModelSettin
         pydantic.ValidationError: If `.env.example` lacks a model setting or has an invalid one.
     """
     values = _known_fields(env_example_values(), ModelSettings)
-    return ModelSettings.model_validate(
+    return _CommittedModelSettings.model_validate(
         {
             **values,
             "openrouter_api_key": api_key,
@@ -74,7 +113,9 @@ def production_pipeline_settings() -> PipelineSettings:
     Raises:
         pydantic.ValidationError: If `.env.example` lacks a pipeline setting or has an invalid one.
     """
-    return PipelineSettings.model_validate(_known_fields(env_example_values(), PipelineSettings))
+    return _CommittedPipelineSettings.model_validate(
+        _known_fields(env_example_values(), PipelineSettings)
+    )
 
 
 def _known_fields(

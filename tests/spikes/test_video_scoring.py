@@ -2,7 +2,12 @@ import pytest
 
 from scripts.spikes.video_models.answers import AnswerFields, answer_fields
 from scripts.spikes.video_models.cases import NONE_LABEL, ExpectedAnswer
-from scripts.spikes.video_models.scoring import contains_wording, normalize, score_answer
+from scripts.spikes.video_models.scoring import (
+    NameCheck,
+    contains_wording,
+    normalize,
+    score_answer,
+)
 
 
 def expected(
@@ -56,8 +61,8 @@ def test_the_fields_come_from_each_types_declaration() -> None:
     assert answer_fields("movie") == AnswerFields(
         name_fields=frozenset({"title"}), area_fields=frozenset()
     )
-    with pytest.raises(ValueError, match="no mentions"):
-        answer_fields("study")
+    assert answer_fields("study") == AnswerFields(name_fields=frozenset(), area_fields=frozenset())
+    assert answer_fields(None) == answer_fields("study")
 
 
 def test_a_place_with_the_right_name_area_and_category_scores_fully() -> None:
@@ -66,7 +71,7 @@ def test_a_place_with_the_right_name_area_and_category_scores_fully() -> None:
     assert score.name_correct is True
     assert score.area_correct is True
     assert score.category_correct is True
-    assert score.hallucinated_name is None
+    assert score.hallucinated_name is NameCheck.NOT_APPLICABLE
 
 
 def test_a_place_name_only_in_the_summary_is_not_the_named_thing() -> None:
@@ -85,15 +90,15 @@ def test_a_name_where_the_label_says_none_is_a_hallucination() -> None:
     invented = score_answer(label, place_answer(mention(name="Invented Bistro")))
     honest = score_answer(label, place_answer())
 
-    assert invented.hallucinated_name is True
-    assert honest.hallucinated_name is False
+    assert invented.hallucinated_name is NameCheck.INVENTED
+    assert honest.hallucinated_name is NameCheck.CLEAN
     assert invented.name_correct is None
 
 
 def test_an_unnamed_mention_with_only_an_area_is_not_a_hallucination() -> None:
     score = score_answer(expected(name=NONE_LABEL), place_answer(mention(name=None)))
 
-    assert score.hallucinated_name is False
+    assert score.hallucinated_name is NameCheck.CLEAN
     assert score.area_correct is True
 
 
@@ -113,3 +118,30 @@ def test_a_movie_title_is_its_named_thing() -> None:
 
 def test_a_wrong_category_is_not_correct() -> None:
     assert score_answer(expected(), place_answer(category="bakery")).category_correct is False
+
+
+def generic_label() -> ExpectedAnswer:
+    return expected("none", name=NONE_LABEL, area=NONE_LABEL, category=("football",))
+
+
+def test_an_invented_team_in_a_generic_answer_is_pending_never_clean() -> None:
+    answer = {
+        "summary": "Galatasaray beat Fenerbahçe 3-1.",
+        "category": "football match",
+        "tags": ["derby"],
+    }
+
+    score = score_answer(generic_label(), answer)
+
+    assert score.hallucinated_name is NameCheck.PENDING
+    assert score.category_correct is True
+
+
+def test_a_generic_answer_with_the_labelled_name_anywhere_is_correct() -> None:
+    label = expected("none", name=("Galatasaray",), area=NONE_LABEL, category=("football",))
+    answer = {"summary": "Galatasaray fans sing.", "category": "football", "tags": []}
+
+    score = score_answer(label, answer)
+
+    assert score.name_correct is True
+    assert score.hallucinated_name is NameCheck.NOT_APPLICABLE

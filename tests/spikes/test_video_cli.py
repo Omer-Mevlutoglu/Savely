@@ -6,6 +6,7 @@ from typing import Any
 import httpx
 import pytest
 
+from scripts.spikes.video_models.cases import NONE_LABEL
 from scripts.spikes.video_models.cli import main
 from scripts.spikes.video_models.production import (
     candidate_model_settings,
@@ -106,16 +107,30 @@ def test_live_run_without_a_key_sends_nothing(
 
 
 @pytest.mark.usefixtures("with_key")
-def test_live_run_in_ci_sends_nothing(
+def test_live_run_in_ci_sends_nothing_and_writes_no_report(
     cases_file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv(CI_ENVIRONMENT_VARIABLE, "true")
+    output = tmp_path / "out"
+    output.mkdir()
     fake = FakeOpenRouter()
 
-    assert run(live_arguments(cases_file, tmp_path / "out"), fake) == 1
+    assert run(live_arguments(cases_file, output), fake) == 1
 
     assert fake.requests == []
-    assert not (tmp_path / "out").exists()
+    assert list(output.iterdir()) == []
+
+
+@pytest.mark.usefixtures("with_key")
+def test_a_case_production_never_escalates_is_refused_before_any_request(
+    tmp_path: Path,
+) -> None:
+    line = case_line(write_media(tmp_path / "media"), type_name="none", area=NONE_LABEL)
+    fake = FakeOpenRouter()
+
+    assert run(live_arguments(write_cases(tmp_path, [line]), tmp_path / "out"), fake) == 1
+
+    assert fake.requests == []
 
 
 @pytest.mark.usefixtures("with_key")
@@ -281,3 +296,116 @@ def test_the_environment_never_changes_a_candidates_settings(
     assert production_pipeline_settings().extraction_temperature == float(
         env_example_values()["extraction_temperature"]
     )
+
+
+def generic_report(tmp_path: Path) -> tuple[Path, Path]:
+    """Write a generic case and a finished report whose one answer awaits a name check."""
+    line = case_line(
+        write_media(tmp_path / "media"),
+        case_id="match",
+        type_name="none",
+        name=NONE_LABEL,
+        area=NONE_LABEL,
+        category=("football",),
+    )
+    cases = write_cases(tmp_path, [line])
+    answer = {"summary": "Galatasaray beat Fenerbahçe.", "category": "football", "tags": []}
+    attempt = {
+        "case_id": "match",
+        "model_id": CANDIDATE_MODELS[0].model_id,
+        "run": 1,
+        "outcome": "answered",
+        "latency_seconds": 2.5,
+        "cost_usd": 0.001,
+        "charge": "reported",
+        "served_model": CANDIDATE_MODELS[0].model_id,
+        "provider": "Google AI Studio",
+        "error": None,
+        "answer": answer,
+        "score": {
+            "name_correct": None,
+            "hallucinated_name": "pending",
+            "category_correct": True,
+            "area_correct": None,
+        },
+    }
+    earlier = tmp_path / "earlier"
+    earlier.mkdir()
+    report = earlier / "report.json"
+    spend = {
+        "cap_usd": 5.0,
+        "spent_before_usd": 0.0,
+        "returned_this_run_usd": 0.001,
+        "unconfirmed_this_run_usd": 0.0,
+        "cumulative_usd": 0.001,
+        "stopped_at_spend_cap": False,
+        "run_finished": True,
+    }
+    report.write_text(
+        json.dumps(
+            {"prompts_version": "v", "runs_per_case": 1, "spend": spend, "attempts": [attempt]}
+        ),
+        encoding="utf-8",
+    )
+    return cases, report
+
+
+def rescore_arguments(cases: Path, report: Path, judgments: Path, output: Path) -> list[str]:
+    return [
+        "--cases",
+        str(cases),
+        "--rescore",
+        str(report),
+        "--judgments",
+        str(judgments),
+        "--output-dir",
+        str(output),
+    ]
+
+
+def test_rescoring_applies_judgments_offline_and_writes_new_reports(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv(API_KEY_ENVIRONMENT_VARIABLE, raising=False)
+    cases, report = generic_report(tmp_path)
+    judgments = tmp_path / "judgments.jsonl"
+    judgments.write_text(
+        json.dumps(
+            {
+                "case_id": "match",
+                "model_id": CANDIDATE_MODELS[0].model_id,
+                "run": 1,
+                "invented_name": True,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    output = tmp_path / "rescored"
+    fake = FakeOpenRouter()
+
+    assert run(rescore_arguments(cases, report, judgments, output), fake) == 0
+
+    assert fake.requests == []
+    markdown = (output / "report.md").read_text("utf-8")
+    document = json.loads((output / "report.json").read_text("utf-8"))
+    assert "| 1/1 (100%) |" in markdown
+    assert "pending" not in markdown.split("### How to read it")[0]
+    assert document["attempts"][0]["score"]["hallucinated_name"] == "invented"
+    assert document["models"][0]["hallucinated_name"] == {"count": 1, "total": 1}
+
+
+def test_rescoring_without_judgments_keeps_the_check_visible_as_pending(
+    tmp_path: Path,
+) -> None:
+    cases, report = generic_report(tmp_path)
+    judgments = tmp_path / "judgments.jsonl"
+    judgments.write_text("", encoding="utf-8")
+    output = tmp_path / "rescored"
+
+    assert run(rescore_arguments(cases, report, judgments, output), FakeOpenRouter()) == 0
+
+    markdown = (output / "report.md").read_text("utf-8")
+    assert "| 0/0 → n/a, 1 pending |" not in markdown
+    assert "n/a, 1 pending" in markdown
+    assert "| match | `google/gemini-3.5-flash-lite` | 1 |" in markdown

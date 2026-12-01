@@ -4,7 +4,10 @@ Without `--live` nothing is sent and no key is needed: the cases are checked,
 every video is measured and its frames are sampled, and the plan is logged
 (how many requests, and the most they could cost). With `--live` every case
 goes to every candidate `RUNS_PER_CASE` times, and `report.md` and
-`report.json` are written to a folder outside the repository.
+`report.json` are written to a folder outside the repository. With
+`--rescore`, a finished `report.json` is scored again with a person's name
+judgments (`judgments.py`), and new reports are written; nothing is sent and
+no key is needed.
 
 Everything that can stop a live run is checked before the first request: the
 amounts, the key, the plan against the cap, and that both reports can be
@@ -25,6 +28,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
+from pydantic import BaseModel, ValidationError
 
 from app.logging_config import configure_logging
 from app.models.factory import open_http_client
@@ -36,7 +40,17 @@ from scripts.spikes.model_choices.budget import (
     SpendLedger,
     is_valid_amount,
 )
-from scripts.spikes.video_models.cases import CaseFileError, VideoCase, load_cases
+from scripts.spikes.video_models.cases import (
+    CaseFileError,
+    VideoCase,
+    load_cases,
+    require_escalated_types,
+)
+from scripts.spikes.video_models.judgments import (
+    JudgmentError,
+    apply_judgments,
+    load_judgments,
+)
 from scripts.spikes.video_models.media import (
     FfmpegMediaReader,
     MediaPreparationError,
@@ -144,6 +158,15 @@ def main(
     try:
         _check_amounts(options)
         cases = load_cases(_outside_repository(options.cases), REPOSITORY_ROOT)
+        if options.rescore is not None:
+            paths = _rescore(options, cases)
+            logger.info(
+                "report_written", extra={"markdown": str(paths.markdown), "json": str(paths.json)}
+            )
+            return EXIT_OK
+        if options.judgments is not None:
+            raise UsageError("--judgments only applies with --rescore")
+        require_escalated_types(cases)
         reader = media_reader or FfmpegMediaReader(
             ffmpeg_path=options.ffmpeg,
             ffprobe_path=options.ffprobe,
@@ -159,6 +182,7 @@ def main(
         paths = _run_live(options, cases, media, plan, transport)
     except (
         CaseFileError,
+        JudgmentError,
         MediaPreparationError,
         UsageError,
         InvalidAmountError,
@@ -203,6 +227,16 @@ def _parse(arguments: Sequence[str]) -> argparse.Namespace:
         "--spend-cap",
         type=float,
         help="cumulative limit in US dollars that Muhammed approved on SAV-61 (needed with --live)",
+    )
+    parser.add_argument(
+        "--rescore",
+        type=Path,
+        help="a finished report.json to score again with --judgments; sends nothing",
+    )
+    parser.add_argument(
+        "--judgments",
+        type=Path,
+        help="JSON Lines file of name judgments, outside the repository (with --rescore)",
     )
     parser.add_argument("--ffmpeg", default=DEFAULT_FFMPEG_PATH, help="the ffmpeg program")
     parser.add_argument("--ffprobe", default=DEFAULT_FFPROBE_PATH, help="the ffprobe program")
@@ -356,6 +390,39 @@ async def _measure(
     measurements.finished = True
 
 
+@dataclass(frozen=True)
+class SpendRecord:
+    """What a live run spent, as the reports and the log keep it.
+
+    Attributes:
+        cap_usd: The cumulative limit.
+        spent_before_usd: Charges of earlier runs.
+        returned_this_run_usd: Charges OpenRouter reported in this run.
+        unconfirmed_this_run_usd: Estimates still counted for requests without
+            a reported charge.
+        cumulative_usd: Everything counted, with earlier runs.
+        stopped_at_spend_cap: The ledger refused a request mid-run.
+        run_finished: The run reached its end.
+    """
+
+    cap_usd: float
+    spent_before_usd: float
+    returned_this_run_usd: float
+    unconfirmed_this_run_usd: float
+    cumulative_usd: float
+    stopped_at_spend_cap: bool
+    run_finished: bool
+
+
+class _EarlierReport(BaseModel):
+    """The parts of a finished `report.json` that re-scoring reads."""
+
+    prompts_version: str
+    runs_per_case: int
+    spend: SpendRecord
+    attempts: list[Attempt]
+
+
 def _save_reports(
     paths: _ReportPaths,
     cases: Sequence[VideoCase],
@@ -371,25 +438,79 @@ def _save_reports(
         ReportNotWrittenError: If a report cannot be written.
     """
     spend = _spend(ledger, measurements)
-    logger.info("spend", extra=spend)
-    info = RunInfo(
-        prompts_version=PIPELINE_PROMPTS.version,
-        runs_per_case=RUNS_PER_CASE,
-        spend_lines=_spend_lines(ledger, measurements),
-        finished=measurements.finished,
+    logger.info("spend", extra=asdict(spend))
+    _write_reports(
+        paths,
+        cases,
+        measurements.attempts,
+        PIPELINE_PROMPTS.version,
+        RUNS_PER_CASE,
+        spend,
+        {"plan": asdict(plan)},
     )
-    markdown = render_report(CANDIDATE_MODELS, cases, measurements.attempts, info)
+
+
+def _rescore(options: argparse.Namespace, cases: Sequence[VideoCase]) -> _ReportPaths:
+    """Apply a person's judgments to a finished report and write new reports.
+
+    Raises:
+        UsageError: If an option is missing or wrong, or the report can't be read.
+        JudgmentError: If a judgment is malformed or matches no pending check.
+        ReportNotWrittenError: If a new report cannot be written.
+    """
+    if options.live or options.judgments is None or options.output_dir is None:
+        raise UsageError("--rescore needs --judgments and --output-dir, and no --live")
+    earlier = _read_earlier_report(_outside_repository(options.rescore))
+    judgments = load_judgments(options.judgments, REPOSITORY_ROOT)
+    attempts = apply_judgments(earlier.attempts, judgments)
+    paths = _reserve_reports(_outside_repository(options.output_dir))
+    _write_reports(
+        paths,
+        cases,
+        attempts,
+        earlier.prompts_version,
+        earlier.runs_per_case,
+        earlier.spend,
+        {"judgments_applied": len(judgments)},
+    )
+    return paths
+
+
+def _read_earlier_report(path: Path) -> _EarlierReport:
+    try:
+        return _EarlierReport.model_validate_json(path.read_bytes())
+    except OSError as error:
+        raise UsageError("the report to re-score cannot be read") from error
+    except ValidationError:
+        raise UsageError("the file to re-score is not a report.json of this spike") from None
+
+
+def _write_reports(
+    paths: _ReportPaths,
+    cases: Sequence[VideoCase],
+    attempts: Sequence[Attempt],
+    prompts_version: str,
+    runs_per_case: int,
+    spend: SpendRecord,
+    extra: dict[str, object],
+) -> None:
+    info = RunInfo(
+        prompts_version=prompts_version,
+        runs_per_case=runs_per_case,
+        spend_lines=_spend_lines(spend),
+        finished=spend.run_finished,
+    )
+    markdown = render_report(CANDIDATE_MODELS, cases, attempts, info)
     document = {
         "generated_at": datetime.now(UTC).isoformat(),
-        "prompts_version": PIPELINE_PROMPTS.version,
-        "runs_per_case": RUNS_PER_CASE,
-        "plan": asdict(plan),
-        "spend": spend,
+        "prompts_version": prompts_version,
+        "runs_per_case": runs_per_case,
+        **extra,
+        "spend": asdict(spend),
         "models": [
-            asdict(summarize(model.model_id, cases, measurements.attempts))
-            for model in CANDIDATE_MODELS
+            asdict(summarize(model.model_id, cases, attempts)) for model in CANDIDATE_MODELS
         ],
-        "attempts": [asdict(attempt) for attempt in measurements.attempts],
+        "attempts": [asdict(attempt) for attempt in attempts],
     }
     try:
         paths.markdown.write_text(markdown, encoding="utf-8")
@@ -402,31 +523,31 @@ def _save_reports(
         ) from error
 
 
-def _spend(ledger: SpendLedger, measurements: Measurements) -> dict[str, object]:
-    return {
-        "cap_usd": ledger.cap_usd,
-        "spent_before_usd": ledger.spent_before_usd,
-        "returned_this_run_usd": ledger.returned_usd,
-        "unconfirmed_this_run_usd": ledger.unconfirmed_usd,
-        "cumulative_usd": ledger.cumulative_usd,
-        "stopped_at_spend_cap": measurements.stopped_at_spend_cap,
-        "run_finished": measurements.finished,
-    }
+def _spend(ledger: SpendLedger, measurements: Measurements) -> SpendRecord:
+    return SpendRecord(
+        cap_usd=ledger.cap_usd,
+        spent_before_usd=ledger.spent_before_usd,
+        returned_this_run_usd=ledger.returned_usd,
+        unconfirmed_this_run_usd=ledger.unconfirmed_usd,
+        cumulative_usd=ledger.cumulative_usd,
+        stopped_at_spend_cap=measurements.stopped_at_spend_cap,
+        run_finished=measurements.finished,
+    )
 
 
-def _spend_lines(ledger: SpendLedger, measurements: Measurements) -> tuple[str, ...]:
+def _spend_lines(spend: SpendRecord) -> tuple[str, ...]:
     return (
-        f"Charged this run, as OpenRouter reported: ${ledger.returned_usd:.5f}",
+        f"Charged this run, as OpenRouter reported: ${spend.returned_this_run_usd:.5f}",
         "Estimates still counted for failed, cancelled or unpriced requests: "
-        f"${ledger.unconfirmed_usd:.5f}",
-        f"Cumulative, with earlier runs: ${ledger.cumulative_usd:.5f} "
-        f"of the ${ledger.cap_usd:.2f} cap",
-        f"Stopped at the spending cap: {'yes' if measurements.stopped_at_spend_cap else 'no'}",
+        f"${spend.unconfirmed_this_run_usd:.5f}",
+        f"Cumulative, with earlier runs: ${spend.cumulative_usd:.5f} "
+        f"of the ${spend.cap_usd:.2f} cap",
+        f"Stopped at the spending cap: {'yes' if spend.stopped_at_spend_cap else 'no'}",
     )
 
 
 def _outside_repository(path: Path) -> Path:
     resolved = path.resolve()
     if resolved.is_relative_to(REPOSITORY_ROOT):
-        raise UsageError("cases, media and results must stay outside the repository")
+        raise UsageError("cases, media, reports and results must stay outside the repository")
     return resolved

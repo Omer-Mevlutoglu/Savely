@@ -5,15 +5,21 @@ counts as wrong for the named thing, the category and the area: a model that
 fails is not a model that is right. Each rate is over the attempts it applies
 to: the named thing over cases whose label names one, the area over cases whose
 label gives one, and the category over every attempt. Hallucinated names are
-over the answered attempts on cases whose label says none; a failure names
-nothing, so it does not count there.
+over the answered attempts on cases whose label says none whose check is
+settled (`INVENTED` or `CLEAN`); a failure names nothing, so it does not count
+there. A **pending** check (a free-text answer nobody has judged yet) is
+reported next to the rate as unscored, and never counts as clean.
 
 Latency is over every request that got a reply (answered or invalid), not over
-failures such as timeouts. The cost per save is the mean of the charges
-OpenRouter reported for answered requests. A case is **stable** when every run
-of it ended the same way, with the same score.
+failures such as timeouts. The **cost per save** is the mean of the charges
+OpenRouter reported, over every request that reported one: answered or
+invalid, since a rejected reply is still paid for. Requests without a reported
+charge (no usage on the reply, or no reply at all) are counted next to it; the
+spending ledger keeps their estimates. A case is **stable** when every run of
+it ended the same way, with the same score.
 """
 
+import json
 import math
 import statistics
 from collections.abc import Callable, Sequence
@@ -21,8 +27,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from scripts.spikes.video_models.cases import NONE_LABEL, VideoCase
-from scripts.spikes.video_models.runner import Attempt, AttemptOutcome
-from scripts.spikes.video_models.scoring import AnswerScore
+from scripts.spikes.video_models.runner import Attempt, AttemptOutcome, ChargeSource
+from scripts.spikes.video_models.scoring import AnswerScore, NameCheck
 from scripts.spikes.video_models.settings import (
     BASELINE_MODEL_ID,
     LATENCY_PERCENTILE,
@@ -59,15 +65,18 @@ class ModelSummary:
         model_id: The candidate.
         attempts: How many requests were sent.
         name_correct: An accepted name, over attempts whose label names a thing.
-        hallucinated_name: A name where the label says none.
+        hallucinated_name: A name where the label says none, over settled checks.
+        pending_name_checks: Answers on "none" cases nobody has judged yet.
         category_correct: An accepted category, over every attempt.
         area_correct: An accepted area, over attempts whose label gives one.
         invalid_output: Empty, non-JSON or schema-breaking replies.
         errors: Failed calls.
         median_latency_seconds: Over requests that got a reply; `None` if none did.
         slow_latency_seconds: The `LATENCY_PERCENTILE` latency, same base.
-        mean_cost_usd: Mean reported charge of an answered request; `None` if none.
-        unpriced_answers: Answered requests that reported no charge.
+        mean_cost_usd: Mean reported charge per request, answered or invalid;
+            `None` if none reported one.
+        counted_at_estimate: Requests without a reported charge, which the
+            ledger counts at their estimates.
         stable_cases: Cases whose every run ended the same way, over cases with
             more than one run.
         providers: The upstream providers that served its replies, sorted.
@@ -77,6 +86,7 @@ class ModelSummary:
     attempts: int
     name_correct: Rate
     hallucinated_name: Rate
+    pending_name_checks: int
     category_correct: Rate
     area_correct: Rate
     invalid_output: Rate
@@ -84,7 +94,7 @@ class ModelSummary:
     median_latency_seconds: float | None
     slow_latency_seconds: float | None
     mean_cost_usd: float | None
-    unpriced_answers: int
+    counted_at_estimate: int
     stable_cases: Rate
     providers: tuple[str, ...]
 
@@ -125,7 +135,12 @@ def summarize(
     replied = sorted(
         attempt.latency_seconds for attempt in mine if attempt.outcome is not AttemptOutcome.ERROR
     )
-    costs = [attempt.cost_usd for attempt in answered if attempt.cost_usd is not None]
+    costs = [
+        attempt.cost_usd
+        for attempt in mine
+        if attempt.charge is ChargeSource.REPORTED and attempt.cost_usd is not None
+    ]
+    checks = [attempt.score.hallucinated_name for attempt in answered if attempt.score]
     return ModelSummary(
         model_id=model_id,
         attempts=len(mine),
@@ -133,14 +148,11 @@ def summarize(
             [attempt for attempt in mine if labels[attempt.case_id].name != NONE_LABEL],
             lambda score: score.name_correct is True,
         ),
-        hallucinated_name=_rate(
-            [
-                attempt
-                for attempt in answered
-                if attempt.score is not None and attempt.score.hallucinated_name is not None
-            ],
-            lambda score: score.hallucinated_name is True,
+        hallucinated_name=Rate(
+            count=checks.count(NameCheck.INVENTED),
+            total=checks.count(NameCheck.INVENTED) + checks.count(NameCheck.CLEAN),
         ),
+        pending_name_checks=checks.count(NameCheck.PENDING),
         category_correct=_rate(mine, lambda score: score.category_correct),
         area_correct=_rate(
             [attempt for attempt in mine if labels[attempt.case_id].area != NONE_LABEL],
@@ -151,7 +163,7 @@ def summarize(
         median_latency_seconds=statistics.median(replied) if replied else None,
         slow_latency_seconds=_nearest_rank(replied, LATENCY_PERCENTILE) if replied else None,
         mean_cost_usd=statistics.fmean(costs) if costs else None,
-        unpriced_answers=len(answered) - len(costs),
+        counted_at_estimate=len(mine) - len(costs),
         stable_cases=_stability(mine),
         providers=tuple(
             sorted({attempt.provider for attempt in mine if attempt.provider is not None})
@@ -212,6 +224,7 @@ def render_report(
         _section("Results per model", _summary_table(summaries)),
         _section("How to read it", _READING_NOTE),
         _section("Per case", _case_table(models, cases, attempts)),
+        _section("Pending name checks", _pending_table(attempts)),
         _section("Failed requests", _failures_table(attempts)),
         _section("Spending", "\n".join(f"- {line}" for line in info.spend_lines)),
     ]
@@ -220,11 +233,15 @@ def render_report(
 
 _READING_NOTE = (
     "A failed or invalid request counts as wrong for the name, category and area. "
-    "Hallucinated names are answered requests that named a thing on cases labelled 'none'. "
+    "Hallucinated names are answered requests that named a thing on cases labelled 'none', "
+    "over checks that are settled; 'pending' counts free-text answers nobody has judged yet "
+    "(listed below), which are unscored and never count as clean. "
     "The type is not scored: it is an input here, as the decision model's answer is in "
     "production, and picks the schema. Latency "
     "is over requests that got a reply. Cost per save is the mean charge OpenRouter "
-    "reported for an answered request. A stable case ended the same way in every run. "
+    "reported per request, answered or invalid; 'at estimate' counts requests without a "
+    "reported charge, which the spending ledger keeps at their estimates. "
+    "A stable case ended the same way in every run. "
     f"The baseline is `{BASELINE_MODEL_ID}`, the stopgap since 1 Dec 2026."
 )
 
@@ -241,12 +258,12 @@ def _summary_table(summaries: Sequence[ModelSummary]) -> str:
         if summary.model_id == BASELINE_MODEL_ID:
             label += " (baseline)"
         rows.append(
-            f"| {label} | {summary.name_correct} | {summary.hallucinated_name} "
+            f"| {label} | {summary.name_correct} | {_name_checks(summary)} "
             f"| {summary.category_correct} | {summary.area_correct} "
             f"| {summary.invalid_output} | {summary.errors} "
             f"| {_seconds(summary.median_latency_seconds)} "
             f"| {_seconds(summary.slow_latency_seconds)} "
-            f"| {_cost(summary.mean_cost_usd, summary.unpriced_answers)} "
+            f"| {_cost(summary.mean_cost_usd, summary.counted_at_estimate)} "
             f"| {summary.stable_cases} | {_cell(', '.join(summary.providers)) or NOT_APPLICABLE} |"
         )
     return "\n".join(rows)
@@ -278,8 +295,8 @@ def _case_table(
             + " |"
         )
     legend = (
-        "Each cell counts runs: N name correct, H hallucinated name, C category correct, "
-        "A area correct, F failed or invalid."
+        "Each cell counts runs: N name correct, H hallucinated name, P name check pending, "
+        "C category correct, A area correct, F failed or invalid."
     )
     return "\n".join(rows) + "\n\n" + legend
 
@@ -293,7 +310,10 @@ def _case_cell(case: VideoCase, attempts: Sequence[Attempt]) -> str:
     if case.expected.name != NONE_LABEL:
         parts.append(f"N {sum(score.name_correct is True for score in scores)}/{runs}")
     else:
-        parts.append(f"H {sum(score.hallucinated_name is True for score in scores)}/{runs}")
+        checks = [score.hallucinated_name for score in scores]
+        parts.append(f"H {checks.count(NameCheck.INVENTED)}/{runs}")
+        if NameCheck.PENDING in checks:
+            parts.append(f"P {checks.count(NameCheck.PENDING)}")
     parts.append(f"C {sum(score.category_correct for score in scores)}/{runs}")
     if case.expected.area != NONE_LABEL:
         parts.append(f"A {sum(score.area_correct is True for score in scores)}/{runs}")
@@ -307,13 +327,53 @@ def _failures_table(attempts: Sequence[Attempt]) -> str:
     failures = [attempt for attempt in attempts if attempt.outcome is not AttemptOutcome.ANSWERED]
     if not failures:
         return "None."
-    rows = ["| Case | Model | Run | Outcome | Error |", "|---|---|---|---|---|"]
+    rows = ["| Case | Model | Run | Outcome | Error | Charge |", "|---|---|---|---|---|---|"]
     for attempt in sorted(failures, key=lambda item: (item.model_id, item.case_id, item.run)):
         rows.append(
             f"| {_cell(attempt.case_id)} | `{attempt.model_id}` | {attempt.run} "
-            f"| {attempt.outcome.value} | {_cell(attempt.error or '')} |"
+            f"| {attempt.outcome.value} | {_cell(attempt.error or '')} | {_charge(attempt)} |"
         )
     return "\n".join(rows)
+
+
+def _pending_table(attempts: Sequence[Attempt]) -> str:
+    pending = [
+        attempt
+        for attempt in attempts
+        if attempt.score is not None and attempt.score.hallucinated_name is NameCheck.PENDING
+    ]
+    if not pending:
+        return "None."
+    rows = [
+        "Judge each answer by hand and re-score with `--rescore` and `--judgments` "
+        "(see the spike's README).",
+        "",
+        "| Case | Model | Run | Answer |",
+        "|---|---|---|---|",
+    ]
+    for attempt in sorted(pending, key=lambda item: (item.case_id, item.model_id, item.run)):
+        rows.append(
+            f"| {_cell(attempt.case_id)} | `{attempt.model_id}` | {attempt.run} "
+            f"| {_cell(json.dumps(attempt.answer, ensure_ascii=False))} |"
+        )
+    return "\n".join(rows)
+
+
+def _name_checks(summary: ModelSummary) -> str:
+    pending = summary.pending_name_checks
+    return (
+        f"{summary.hallucinated_name}, {pending} pending"
+        if pending
+        else str(summary.hallucinated_name)
+    )
+
+
+def _charge(attempt: Attempt) -> str:
+    if attempt.charge is ChargeSource.REPORTED and attempt.cost_usd is not None:
+        return f"${attempt.cost_usd:.5f} reported"
+    if attempt.charge is ChargeSource.NOT_REPORTED:
+        return "no usage on the reply; at estimate"
+    return "unavailable; at estimate"
 
 
 def _section(title: str, body: str) -> str:
@@ -324,9 +384,9 @@ def _seconds(value: float | None) -> str:
     return NOT_APPLICABLE if value is None else f"{value:.1f} s"
 
 
-def _cost(value: float | None, unpriced: int) -> str:
+def _cost(value: float | None, at_estimate: int) -> str:
     text = NOT_APPLICABLE if value is None else f"${value:.5f}"
-    return f"{text} ({unpriced} unpriced)" if unpriced else text
+    return f"{text} ({at_estimate} at estimate)" if at_estimate else text
 
 
 def _cell(value: str) -> str:

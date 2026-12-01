@@ -11,15 +11,22 @@ letter are kept: the dotless ı stays, so a label that accepts "Kadikoy" for
 **Where each part is looked for** (`answers.py`): the named thing in the name
 fields of the answer's mentions (a place's `name`, a movie's `title`), the area
 in their area field (a place's `area_hint`), the category in `category`. A name
-or area only in the summary does not count: search reads the mention fields.
+or area only in the summary does not count there: search reads the mention
+fields. An answer without mentions (no type, or `study`) is free text only, so
+a labelled name is looked for anywhere in it.
 
-**A hallucinated name** is a mention with a name when the label says the post
-shows none.
+**A hallucinated name** is a name given when the label says the post shows
+none. With mentions, it is checked automatically: a mention with a name is
+`INVENTED`, none is `CLEAN`. A free-text answer can name a team or a player in
+any sentence, and telling a name from other words needs a person, so its check
+is `PENDING` until a judgment is applied (`judgments.py`). A pending check is
+reported as unscored and never counts as clean.
 """
 
 import unicodedata
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import Final
 
 from app.types.base import MENTIONS_FIELD
@@ -30,20 +37,35 @@ _CATEGORY_FIELD: Final = "category"
 _WORD_SEPARATOR: Final = " "
 
 
+class NameCheck(StrEnum):
+    """Whether an answer gave a name the label says the post doesn't show.
+
+    Attributes:
+        NOT_APPLICABLE: The label names a thing, so there is nothing to invent.
+        INVENTED: A name was given.
+        CLEAN: No name was given.
+        PENDING: A free-text answer that a person has not judged yet. Unscored.
+    """
+
+    NOT_APPLICABLE = "not_applicable"
+    INVENTED = "invented"
+    CLEAN = "clean"
+    PENDING = "pending"
+
+
 @dataclass(frozen=True)
 class AnswerScore:
     """How one answer compares with its label.
 
     Attributes:
         name_correct: An accepted name was given; `None` when the label says none.
-        hallucinated_name: A name was given though the label says none; `None`
-            when the label names a thing.
+        hallucinated_name: Whether a name was given though the label says none.
         category_correct: The category holds an accepted wording.
         area_correct: An accepted area was given; `None` when the label says none.
     """
 
     name_correct: bool | None
-    hallucinated_name: bool | None
+    hallucinated_name: NameCheck
     category_correct: bool
     area_correct: bool | None
 
@@ -92,18 +114,29 @@ def score_answer(expected: ExpectedAnswer, document: Mapping[str, object]) -> An
     Returns:
         The score.
     """
-    fields = answer_fields(expected.type)
-    names = _mention_values(document, fields.name_fields)
+    fields = answer_fields(expected.type_name)
+    has_mentions = bool(fields.name_fields)
+    names = (
+        _mention_values(document, fields.name_fields)
+        if has_mentions
+        else list(_all_texts(document))
+    )
     category = document.get(_CATEGORY_FIELD)
     return AnswerScore(
         name_correct=_found(expected.name, names),
-        hallucinated_name=(
-            any(name.strip() for name in names) if expected.name == NONE_LABEL else None
-        ),
+        hallucinated_name=_name_check(expected, names, has_mentions=has_mentions),
         category_correct=isinstance(category, str)
         and any(contains_wording(category, wording) for wording in expected.category),
         area_correct=_found(expected.area, _mention_values(document, fields.area_fields)),
     )
+
+
+def _name_check(expected: ExpectedAnswer, names: list[str], *, has_mentions: bool) -> NameCheck:
+    if expected.name != NONE_LABEL:
+        return NameCheck.NOT_APPLICABLE
+    if not has_mentions:
+        return NameCheck.PENDING
+    return NameCheck.INVENTED if any(name.strip() for name in names) else NameCheck.CLEAN
 
 
 def _found(accepted: str | tuple[str, ...], texts: list[str]) -> bool | None:
@@ -123,3 +156,14 @@ def _mention_values(document: Mapping[str, object], field_names: frozenset[str])
         for name in sorted(field_names)
         if isinstance(value := mention.get(name), str)
     ]
+
+
+def _all_texts(value: object) -> Iterator[str]:
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from _all_texts(item)
+    elif isinstance(value, list | tuple):
+        for item in value:
+            yield from _all_texts(item)

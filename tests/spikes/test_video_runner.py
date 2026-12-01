@@ -20,12 +20,14 @@ from scripts.spikes.video_models.production import (
 from scripts.spikes.video_models.runner import (
     Attempt,
     AttemptOutcome,
+    ChargeSource,
     ComparisonSetup,
     build_generators,
     estimate_request_usd,
     run_comparison,
     store_media,
 )
+from scripts.spikes.video_models.scoring import NameCheck
 from scripts.spikes.video_models.settings import (
     CANDIDATE_MODELS,
     FRAMES_PER_VIDEO,
@@ -180,7 +182,7 @@ async def test_an_answer_that_names_nothing_is_the_candidates_own(tmp_path: Path
 
     assert attempt.answer == nothing
     assert attempt.score is not None
-    assert attempt.score.hallucinated_name is False
+    assert attempt.score.hallucinated_name is NameCheck.CLEAN
     assert attempt.score.category_correct is True
 
 
@@ -266,3 +268,49 @@ async def test_estimates_follow_the_media_the_model_sees(tmp_path: Path) -> None
     assert estimate_request_usd(output_only, case, media, max_tokens) == pytest.approx(
         2 * max_tokens / TOKENS_PER_MILLION
     )
+
+
+INVALID_CHARGE = 0.04
+
+
+async def test_a_charged_reply_that_breaks_the_schema_counts_its_charge(tmp_path: Path) -> None:
+    fake = FakeOpenRouter(
+        lambda request, body: fixture_reply({"summary": "s", "category": "c"}, cost=INVALID_CHARGE)
+    )
+    ledger = SpendLedger(cap_usd=GENEROUS_CAP, spent_before_usd=0.0)
+
+    (attempt,) = await compare(tmp_path, fake, [VIDEO_MODEL], ledger=ledger)
+
+    assert attempt.outcome is AttemptOutcome.INVALID_OUTPUT
+    assert attempt.charge is ChargeSource.REPORTED
+    assert attempt.cost_usd == INVALID_CHARGE
+    assert ledger.returned_usd == INVALID_CHARGE
+    assert ledger.unconfirmed_usd == 0.0
+
+
+async def test_a_charged_reply_that_is_not_json_stays_counted_at_its_estimate(
+    tmp_path: Path,
+) -> None:
+    # The provider interface raises on a reply that is not JSON and drops its usage,
+    # so the charge is unavailable here; it must still be counted, never dropped.
+    fake = FakeOpenRouter(lambda request, body: fixture_reply("not JSON", cost=INVALID_CHARGE))
+    ledger = SpendLedger(cap_usd=GENEROUS_CAP, spent_before_usd=0.0)
+    (case,), (media,) = await prepared_cases(tmp_path / "estimate")
+    estimate = estimate_request_usd(VIDEO_MODEL, case, media, PIPELINE.extraction_max_output_tokens)
+
+    (attempt,) = await compare(tmp_path, fake, [VIDEO_MODEL], ledger=ledger)
+
+    assert attempt.outcome is AttemptOutcome.INVALID_OUTPUT
+    assert attempt.charge is ChargeSource.UNAVAILABLE
+    assert attempt.cost_usd is None
+    assert ledger.unconfirmed_usd == pytest.approx(estimate)
+
+
+async def test_a_reply_without_a_charge_is_marked_as_not_reported(tmp_path: Path) -> None:
+    fake = FakeOpenRouter(lambda request, body: fixture_reply(cost=None))
+
+    (attempt,) = await compare(tmp_path, fake, [VIDEO_MODEL])
+
+    assert attempt.outcome is AttemptOutcome.ANSWERED
+    assert attempt.charge is ChargeSource.NOT_REPORTED
+    assert attempt.cost_usd is None

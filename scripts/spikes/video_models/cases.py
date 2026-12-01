@@ -13,13 +13,15 @@ A line looks like this (on one line in the file):
                   "notes": "the name is only on the cup sleeve"}}
 
 `category`, `name` and `area` list every wording that counts as right. `name`
-and `area` are "none" instead when the post shows no such thing.
-
-**Only what production escalates.** Production sends a post to the video model
-only when its type has a resolver (`place`, `movie`) and the text named
-nothing (`docs/ARCHITECTURE.md` §3.3), so `type` must be such a type. Media is
+and `area` are "none" instead when the post shows no such thing. `type` is a
+built-in type, or "none" for a post without one (sport, music, ...). Media is
 what the fetch step stores: an MP4 video or a JPEG image. An `area` can only be
 labelled for a type whose answer has an area field (a place's, not a movie's).
+
+**Only what production escalates can be sent.** Production sends a post to the
+video model only when its type has a resolver (`place`, `movie`) and the text
+named nothing (`docs/ARCHITECTURE.md` §3.3). `require_escalated_types` refuses
+other cases before a run; re-scoring a finished report reads any label.
 """
 
 import json
@@ -67,10 +69,11 @@ class ExpectedAnswer(BaseModel):
     """What a correct answer says about a post.
 
     Attributes:
-        type: The built-in type that picks the schema; one with a resolver.
+        type: The built-in type that picks the schema, or "none" for a post
+            without one.
         category: Accepted wordings of the open category, e.g. "restaurant".
-        name: Accepted wordings of the named thing (venue, title), or "none"
-            when the post shows none.
+        name: Accepted wordings of the named thing (venue, title, team,
+            player), or "none" when the post shows none.
         area: Accepted wordings of where it is, or "none".
         notes: Free text for the person reading the report.
     """
@@ -85,22 +88,25 @@ class ExpectedAnswer(BaseModel):
 
     @field_validator("type")
     @classmethod
-    def _type_is_escalated_in_production(cls, value: str) -> str:
+    def _type_is_registered(cls, value: str) -> str:
+        if value == NONE_LABEL:
+            return value
         try:
-            content_type = CONTENT_TYPES.get(value)
+            CONTENT_TYPES.get(value)
         except UnknownContentTypeError as error:
-            raise ValueError("type must be a built-in type") from error
-        if content_type.resolver is None:
-            raise ValueError(
-                f"type {value} has no resolver, so production never sends it to the video model"
-            )
+            raise ValueError(f"type must be '{NONE_LABEL}' or a built-in type") from error
         return value
 
     @model_validator(mode="after")
     def _area_only_where_the_answer_has_one(self) -> Self:
-        if self.area != NONE_LABEL and not answer_fields(self.type).area_fields:
+        if self.area != NONE_LABEL and not answer_fields(self.type_name).area_fields:
             raise ValueError(f"a {self.type} answer has no area field, so area must be 'none'")
         return self
+
+    @property
+    def type_name(self) -> str | None:
+        """Return the registry's type name, or `None` for a post without a type."""
+        return None if self.type == NONE_LABEL else self.type
 
 
 class VideoCase(BaseModel):
@@ -202,3 +208,22 @@ def _require_unique_ids(cases: Sequence[VideoCase]) -> None:
     duplicates = sorted({case_id for case_id in ids if ids.count(case_id) > 1})
     if duplicates:
         raise CaseFileError(f"case ids must be unique; repeated: {', '.join(duplicates)}")
+
+
+def require_escalated_types(cases: Sequence[VideoCase]) -> None:
+    """Refuse cases that production never sends to the video model.
+
+    Args:
+        cases: The cases of a run.
+
+    Raises:
+        CaseFileError: If a case has no type, or a type without a resolver. The
+            message names the case.
+    """
+    for case in cases:
+        type_name = case.expected.type_name
+        if type_name is None or CONTENT_TYPES.get(type_name).resolver is None:
+            raise CaseFileError(
+                f"case {case.id}: type {case.expected.type} has no resolver, so production "
+                "never sends it to the video model; it can't be part of a run"
+            )

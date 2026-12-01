@@ -3,7 +3,8 @@
 Never from the type's name: the named thing is the text fields of the type's
 mentions that are neither a vocabulary value nor the area (a place's `name`, a
 movie's `title`), and the area is the mention field an `AREA` search filter
-reads (a place's `area_hint`).
+reads (a place's `area_hint`). A post without a type, or a type without
+mentions (`study`), has neither: its answer is free text only.
 """
 
 from dataclasses import dataclass
@@ -24,32 +25,34 @@ class AnswerFields:
     """The mention fields of a type's answer that the scores read.
 
     Attributes:
-        name_fields: The fields that hold a name or title.
+        name_fields: The fields that hold a name or title; empty when the
+            answer has no mentions.
         area_fields: The fields that hold where the thing is; empty when the
-            type's answer says nothing about places.
+            answer says nothing about places in a field of its own.
     """
 
     name_fields: frozenset[str]
     area_fields: frozenset[str]
 
 
-def answer_fields(type_name: str) -> AnswerFields:
+def answer_fields(type_name: str | None) -> AnswerFields:
     """Read from a type's declaration where its mentions hold names and areas.
 
     Args:
-        type_name: A registered type whose schema lists mentions.
+        type_name: A registered type, or `None` for a post without one.
 
     Returns:
-        The fields.
+        The fields; both empty when the answer has no mentions.
 
     Raises:
         UnknownContentTypeError: If the type is not registered.
-        ValueError: If the type's schema lists no mentions.
     """
+    if type_name is None:
+        return AnswerFields(name_fields=frozenset(), area_fields=frozenset())
     content_type = CONTENT_TYPES.get(type_name)
     schema = content_type.extraction_schema
     if not issubclass(schema, EntityExtraction):
-        raise ValueError(f"type {type_name} lists no mentions")
+        return AnswerFields(name_fields=frozenset(), area_fields=frozenset())
     area_fields = frozenset(
         search_filter.mention_field
         for search_filter in content_type.search_filters
