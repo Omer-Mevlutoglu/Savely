@@ -10,6 +10,7 @@ from app.agent.replies.messenger import (
     SendResult,
     SendStatus,
 )
+from app.agent.replies.quoting import QuoteOutcome
 from app.pipeline.steps.confirm import (
     FALLBACK_LANGUAGE,
     Confirmation,
@@ -35,6 +36,7 @@ async def confirm(
         language=language,
         category="car review",
         collection=collection,
+        source_message_id=None,
         last_user_message_at=SHARED_AT,
     )
 
@@ -61,6 +63,7 @@ async def test_the_confirmation_uses_the_users_language_or_english_until_it_is_k
         "reason": None,
         "language": used,
         "language_choice": choice,
+        "quote": QuoteOutcome.NO_SOURCE_MESSAGE,
     }
 
 

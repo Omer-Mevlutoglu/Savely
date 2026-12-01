@@ -342,7 +342,7 @@ async def test_a_failed_collection_confirmation_is_not_sent_again(
     user_id = await chat_stores.new_user(SENDER_ID)
     refused = json_response("synthetic_error_invalid_parameter.json", 400)
     chat = build_chat(
-        chat_stores, [], send_answers=[refused], routing_model=routing_model(NAMES_IT)
+        chat_stores, [], send_answers=[refused, refused], routing_model=routing_model(NAMES_IT)
     )
     share, receipt = await text_right_after(chat_stores, user_id, COLLECTION)
     await start_save_confirmation(chat_stores, await item_of(chat_stores, share))
@@ -351,7 +351,8 @@ async def test_a_failed_collection_confirmation_is_not_sent_again(
     again = await chat.responder.respond(user_id, receipt, last_try=True)
 
     assert (first, again) == (ChatOutcome.SEND_FAILED, ChatOutcome.ALREADY_SENT)
-    assert len(chat.send_api.requests) == 1
+    # The refused quote and its one plain fallback (SAV-41); nothing after that.
+    assert len(chat.send_api.requests) == 2
     assert (await item_of(chat_stores, share)).collection == COLLECTION
 
 
