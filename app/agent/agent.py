@@ -95,6 +95,7 @@ import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
+from typing import TypeGuard
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -518,17 +519,17 @@ class ResponseAgent:
             except OutputTruncatedError as error:
                 # Any step: the reasoning used the whole limit. Asked again as it was.
                 state.usage.add(error.usage, error.cost_usd)
-                self._log_cut_off(step, answering, error)
+                self._log_cut_off("agent_reply_cut_off", step, answering, error)
                 messages.append(Message(role="system", content=self._prompts.reply_cut_off))
                 limit = _first_retry_extends(limit, max_steps, state)
                 continue
-            except SchemaOutputError:
+            except SchemaOutputError as error:
                 if not answering:
                     raise
-                state.usage.add(None, None)
+                state.usage.add(error.usage, error.cost_usd)
                 messages.append(Message(role="system", content=self._answer_cut_off()))
                 limit = _first_retry_extends(limit, max_steps, state)
-                logger.warning("agent_answer_cut_off", extra={"step": step})
+                self._log_cut_off("agent_answer_cut_off", step, answering, error)
                 continue
             state.usage.add(result.usage, result.cost_usd)
             if result.tool_calls:
@@ -748,14 +749,21 @@ class ResponseAgent:
                 ),
             ],
         )
+        answers = {
+            key: result.answers.get(key) for key in (_WARNS_IRREVERSIBLE, _STATES_TIME_LIMIT)
+        }
+        # A check the model did not answer refuses the question, whatever the threshold.
+        unanswered = sorted(key for key, answer in answers.items() if not _is_yes_no(answer))
         probabilities = {
-            key: _probability_yes(result.answers.get(key))
-            for key in (_WARNS_IRREVERSIBLE, _STATES_TIME_LIMIT)
+            key: answer.probability_yes for key, answer in answers.items() if _is_yes_no(answer)
         }
         threshold = self._settings.deletion_wording_min_probability
-        clear = all(probability >= threshold for probability in probabilities.values())
+        clear = not unanswered and all(p >= threshold for p in probabilities.values())
         # Probabilities only: the question itself is the model's text.
-        logger.info("agent_deletion_wording_checked", extra={**probabilities, "clear": clear})
+        logger.info(
+            "agent_deletion_wording_checked",
+            extra={**probabilities, "unanswered": unanswered, "clear": clear},
+        )
         return clear
 
     async def _finish(self, final: _FinalAnswer, state: _Turn) -> AgentAnswer:
@@ -793,10 +801,17 @@ class ResponseAgent:
     def _confirm_minutes(self) -> int:
         return math.ceil(self._settings.data_deletion_confirm_seconds / _SECONDS_PER_MINUTE)
 
-    def _log_cut_off(self, step: int, answering: bool, error: OutputTruncatedError) -> None:
+    def _log_cut_off(
+        self,
+        event: str,
+        step: int,
+        answering: bool,
+        error: OutputTruncatedError | SchemaOutputError,
+    ) -> None:
+        """Log a cut-off reply with its finish reason and counts; never its text."""
         usage = error.usage
         logger.warning(
-            "agent_reply_cut_off",
+            event,
             extra={
                 "step": step,
                 "answer_step": answering,
@@ -831,9 +846,9 @@ def _first_retry_extends(limit: int, max_steps: int, state: _Turn) -> int:
     return limit + 1 if limit == max_steps else limit
 
 
-def _probability_yes(answer: Answer | None) -> float:
-    """Return a yes/no answer's probability of yes; an unanswered question counts as no."""
-    return answer.probability_yes if isinstance(answer, YesNoAnswer) else 0.0
+def _is_yes_no(answer: Answer | None) -> TypeGuard[YesNoAnswer]:
+    """Tell whether the decision model answered a yes/no question at all."""
+    return isinstance(answer, YesNoAnswer)
 
 
 def _unshown(turn: AgentTurn) -> tuple[uuid.UUID, ...]:

@@ -65,6 +65,8 @@ def test_missing_agent_variable_fails_at_load(
         ("DATA_DELETION_CONFIRM_SECONDS", "0"),
         ("AGENT_REASONING_MAX_TOKENS", "-1"),
         ("DELETION_WORDING_MIN_PROBABILITY", "1.5"),
+        # Zero would accept a question the decision model never judged (SAV-55 review).
+        ("DELETION_WORDING_MIN_PROBABILITY", "0"),
         ("DELETION_WORDING_MIN_PROBABILITY", "-0.1"),
     ],
 )

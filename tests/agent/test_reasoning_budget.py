@@ -27,10 +27,12 @@ from tests.agent.agent_support import (
     REASONING_TOKENS,
     build_agent,
     final_answer,
+    partial_json_cut_off,
     reasoning_exhausted,
     tool_calls,
 )
 from tests.agent.retrieval_support import Saves, seed_saves
+from tests.live.test_response_agent_live import env_example_agent_settings
 
 SEARCH_EVERYTHING = tool_calls((SEARCH_ITEMS_TOOL, {}))
 UNCLEAR_MESSAGE = "Gave a synthetic thing"
@@ -188,3 +190,67 @@ async def test_a_cut_off_is_logged_with_counts_and_no_text(
     logged = " ".join(str(record.__dict__) for record in caplog.records)
     assert UNCLEAR_MESSAGE not in logged
     assert "Your latest save:" not in logged
+
+
+async def test_partial_json_cut_off_is_logged_and_counted_once_with_its_usage(
+    session_factory: async_sessionmaker[AsyncSession],
+    saves: Saves,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # SAV-55 review: an answer whose JSON was cut off at the limit lost its finish
+    # reason, tokens and charge, so the turn's totals left out its expensive call.
+    car = saves.items["car"].id
+    under_test = build_agent(
+        session_factory,
+        [
+            SEARCH_EVERYTHING,
+            tool_calls(),
+            partial_json_cut_off(),
+            final_answer("en", "Your latest save:", [car]),
+        ],
+    )
+
+    with caplog.at_level(logging.INFO, logger="app.agent.agent"):
+        await under_test.agent.answer(turn(saves, "what did I save?"))
+
+    (cut_off,) = [r for r in caplog.records if r.message == "agent_answer_cut_off"]
+    assert cut_off.__dict__["step"] == 3
+    assert cut_off.__dict__["finish_reason"] == "length"
+    assert cut_off.__dict__["completion_tokens"] == OUTPUT_TOKENS
+    assert cut_off.__dict__["reasoning_tokens"] == 250
+    (answered,) = [r for r in caplog.records if r.message == "agent_answered"]
+    assert answered.__dict__["model_calls"] == 4
+    assert answered.__dict__["cut_offs"] == 1
+    assert answered.__dict__["completion_tokens"] == OUTPUT_TOKENS
+    assert answered.__dict__["reasoning_tokens"] == 250
+    assert answered.__dict__["prompt_tokens"] == 700
+    assert answered.__dict__["cost_usd"] == pytest.approx(0.0003)
+    logged = " ".join(str(record.__dict__) for record in caplog.records)
+    assert "Your latest save:" not in logged
+
+
+async def test_the_live_checks_environment_overrides_reach_the_requests(
+    session_factory: async_sessionmaker[AsyncSession],
+    saves: Saves,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The no-budget comparison of the live check: `AGENT_REASONING_MAX_TOKENS=0`
+    # in the environment must send no reasoning budget at all.
+    monkeypatch.setenv("AGENT_REASONING_MAX_TOKENS", "0")
+    monkeypatch.setenv("DELETION_WORDING_MIN_PROBABILITY", "0.99")
+    effective = env_example_agent_settings()
+    car = saves.items["car"].id
+    under_test = build_agent(
+        session_factory,
+        [SEARCH_EVERYTHING, final_answer("en", "Your latest save:", [car])],
+        agent_max_output_tokens=effective.agent_max_output_tokens,
+        agent_reasoning_max_tokens=effective.agent_reasoning_max_tokens,
+        deletion_wording_min_probability=effective.deletion_wording_min_probability,
+    )
+
+    await under_test.agent.answer(turn(saves, "what did I save?"))
+
+    assert [
+        (request.max_output_tokens, request.reasoning_max_tokens)
+        for request in under_test.generator.requests
+    ] == [(effective.agent_max_output_tokens, None)] * 2

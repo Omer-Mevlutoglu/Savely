@@ -870,3 +870,37 @@ async def test_no_reasoning_budget_sends_no_reasoning_object(
     )
 
     assert "reasoning" not in server.only_request.body
+
+
+async def test_partial_json_cut_off_at_the_limit_keeps_its_metadata_but_no_content(
+    connect: Connect, catalog: ModelCatalog
+) -> None:
+    body = load_fixture("chat_completion_reasoning_exhausted.json")
+    body["choices"][0]["message"]["content"] = '{"language": "ar", "reply": "\u0645\u0637'
+    _, transport = connect([json_response(body)])
+    request = GenerationRequest(
+        messages=QUESTION.messages, output_schema=EXTRACTION_SCHEMA, max_output_tokens=600
+    )
+
+    with pytest.raises(SchemaOutputError) as raised:
+        await generator(transport, catalog).generate(request)
+
+    assert not isinstance(raised.value, OutputTruncatedError)
+    assert raised.value.finish_reason == "length"
+    assert raised.value.usage == REASONING_EXHAUSTED_USAGE
+    assert raised.value.cost_usd == 0.000412
+    assert "language" not in str(raised.value) and "\u0645" not in str(raised.value)
+
+
+async def test_non_json_that_was_not_cut_off_reports_its_finish_reason(
+    connect: Connect, catalog: ModelCatalog
+) -> None:
+    body = load_fixture("chat_completion_schema.json")
+    body["choices"][0]["message"]["content"] = "Here is the JSON you asked for."
+    _, transport = connect([json_response(body)])
+    request = GenerationRequest(messages=QUESTION.messages, output_schema=EXTRACTION_SCHEMA)
+
+    with pytest.raises(SchemaOutputError) as raised:
+        await generator(transport, catalog).generate(request)
+
+    assert raised.value.finish_reason == "stop"

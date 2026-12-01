@@ -207,6 +207,18 @@ def cut_off_answer() -> SchemaOutputError:
     )
 
 
+def partial_json_cut_off() -> SchemaOutputError:
+    """What the client raises when the answer's JSON was cut off at the limit, with its counts."""
+    return SchemaOutputError(
+        f"generate with {TEXT_MODEL} did not return a JSON object for schema 'answer'",
+        operation="generate",
+        model=TEXT_MODEL,
+        finish_reason="length",
+        usage=TokenUsage(prompt_tokens=700, completion_tokens=OUTPUT_TOKENS, reasoning_tokens=250),
+        cost_usd=0.0003,
+    )
+
+
 def structured_reply(structured: Mapping[str, object]) -> GenerationResult:
     return GenerationResult(
         text=json.dumps(structured, ensure_ascii=False),
@@ -242,6 +254,7 @@ def build_agent(
     outside_postgres: Sequence[UserDataOutsidePostgres] = (),
     clock: Callable[[], datetime] | None = None,
     wrap_generator: Callable[[FakeGenerator], Generator] | None = None,
+    settings_object: AgentSettings | None = None,
     **settings: float,
 ) -> AgentUnderTest:
     """The agent with real tools on the test database and a scripted text model.
@@ -264,7 +277,7 @@ def build_agent(
         classifier=vocabulary_classifier,
         toolbox=toolbox,
         prompts=AGENT_PROMPTS,
-        settings=agent_settings(**settings),
+        settings=settings_object or agent_settings(**settings),
     )
     return AgentUnderTest(
         agent=agent, generator=generator, classifier=vocabulary_classifier, toolbox=toolbox

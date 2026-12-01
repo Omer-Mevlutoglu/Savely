@@ -182,7 +182,7 @@ async def test_an_answer_with_no_results_is_only_the_intro() -> None:
     assert report.sent == 1
 
 
-async def test_a_list_post_shows_all_its_names_and_an_unnamed_item_its_label() -> None:
+async def test_a_list_post_shows_all_its_names_and_an_unnamed_item_only_its_number() -> None:
     under_test = build_messenger([sent(), sent(), sent()])
     list_post = ResultCard(
         item_id=uuid.uuid4(),
@@ -208,8 +208,51 @@ async def test_a_list_post_shows_all_its_names_and_an_unnamed_item_its_label() -
 
     assert texts(under_test.api.bodies())[1:] == [
         f"1/2 · Kronotrop / Meze Evi · {POST_URL}",
-        "2/2 · car review",
+        # Quoting the saved reel; its English open category is not shown (record 0020).
+        "2/2",
     ]
+
+
+async def test_an_unlinked_save_in_a_non_english_answer_shows_no_english_words() -> None:
+    # SAV-55 review: an Arabic intro was followed by "1/1 · car review".
+    under_test = build_messenger([sent(), sent()])
+    unlinked = ResultCard(
+        item_id=uuid.uuid4(),
+        names=(),
+        label="car review",
+        area=None,
+        link=None,
+        post_url=POST_URL,
+        source_message_id="mid-ar-1",
+    )
+    answer = AnswerMessages(intro="مراجعة سيارة واحدة محفوظة:", results=(unlinked,))
+
+    await AnswerSender(under_test.messenger).send(RECIPIENT_ID, answer, NOW)
+
+    intro, line = texts(under_test.api.bodies())
+    assert intro == "مراجعة سيارة واحدة محفوظة:"
+    assert line == "1/1"
+    assert "car review" not in line
+    assert replied_to(under_test.api.bodies())[1] == "mid-ar-1"
+
+
+async def test_an_unlinked_save_without_a_message_id_shows_its_post_link_only() -> None:
+    under_test = build_messenger([sent(), sent()])
+    unlinked = ResultCard(
+        item_id=uuid.uuid4(),
+        names=(),
+        label="ders notu",
+        area=None,
+        link=None,
+        post_url=POST_URL,
+        source_message_id=None,
+    )
+
+    await AnswerSender(under_test.messenger).send(
+        RECIPIENT_ID, AnswerMessages(intro="Bir not:", results=(unlinked,)), NOW
+    )
+
+    assert texts(under_test.api.bodies())[1] == f"1/1 · {POST_URL}"
 
 
 @pytest.mark.parametrize(

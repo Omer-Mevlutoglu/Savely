@@ -21,7 +21,8 @@ collection confirmation the chat worker sends about one save. It goes through
 `app.agent.replies.quoting`: a refused quote is sent once without it.
 
 A result line holds no words of its own, in any language: its number, the
-item's name and area, and the link, all from the tools, joined by the
+item's name and area, and the link, all from the tools (an item with no name
+shows no category instead, because categories are stored in English), joined by the
 templates' `SEPARATOR` (decision record 0020). What the bot says about the
 results is in the intro, which the response agent writes in the user's language.
 
@@ -118,6 +119,7 @@ class ResultCard:
         names: The names of the real things it is about, e.g. ("Kronotrop",);
             several for a list post, none when nothing was resolved.
         label: What to call it without a name, e.g. its open category "car review".
+            Shown to the model, never in the result line: it is in English.
         area: Where it is, for places, e.g. "Beşiktaş".
         link: The Maps or TMDB link of the real thing, when the resolver stored one.
         post_url: The link to the original post, when the item has one.
@@ -280,9 +282,9 @@ class AnswerSender:
 
 
 def _name(card: ResultCard) -> str | None:
-    if card.names:
-        return NAME_SEPARATOR.join(card.names)
-    return card.label
+    # No fallback to `card.label`: it is the item's open category, stored in
+    # English, and the line must have no words of its own (record 0020).
+    return NAME_SEPARATOR.join(card.names) if card.names else None
 
 
 def _steps(card: ResultCard) -> list[_Step]:

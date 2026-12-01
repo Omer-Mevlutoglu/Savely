@@ -44,6 +44,7 @@ class AgentSettings(BaseSettings):
             with at least this probability, that it says the deletion can't be
             undone and how many minutes the user has to confirm, or it is not
             sent (`DELETION_WORDING_MIN_PROBABILITY`, decision record 0020).
+            Above 0 and at most 1; an unanswered check always refuses.
     """
 
     model_config = SettingsConfigDict(
@@ -59,7 +60,8 @@ class AgentSettings(BaseSettings):
     # "Several users", so at least two.
     vocab_alias_review_min_users: int = Field(ge=2)
     data_deletion_confirm_seconds: int = Field(ge=1)
-    deletion_wording_min_probability: float = Field(ge=0, le=1)
+    # Above 0, so a question the decision model did not judge is never accepted.
+    deletion_wording_min_probability: float = Field(gt=0, le=1)
 
     @model_validator(mode="after")
     def _reasoning_leaves_room_for_the_reply(self) -> Self:

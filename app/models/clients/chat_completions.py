@@ -181,7 +181,7 @@ class ChatCompletionsGenerator(Generator):
         text = self._text(message, has_tool_calls=bool(tool_calls))
         return GenerationResult(
             text=text,
-            structured=self._structured(request, text, tool_calls),
+            structured=self._structured(request, text, tool_calls, finish_reason, body),
             tool_calls=tool_calls,
             finish_reason=finish_reason,
             model=string_or_none(body.get("model")) or self._call.model,
@@ -370,17 +370,26 @@ class ChatCompletionsGenerator(Generator):
         return finish_reason
 
     def _structured(
-        self, request: GenerationRequest, text: str, tool_calls: tuple[ToolCall, ...]
+        self,
+        request: GenerationRequest,
+        text: str,
+        tool_calls: tuple[ToolCall, ...],
+        finish_reason: str,
+        body: JsonObject,
     ) -> JsonObject | None:
         if request.output_schema is None or tool_calls:
             return None
         structured = _json_object_from_text(text)
         if structured is None:
+            # The finish reason and counts only: the reply's text stays out.
             raise SchemaOutputError(
                 f"{_OPERATION} with {self._call.model} did not return a JSON object "
                 f"for schema '{request.output_schema.name}'",
                 operation=_OPERATION,
                 model=self._call.model,
+                finish_reason=finish_reason or None,
+                usage=token_usage(body),
+                cost_usd=cost_usd(body),
             )
         return structured
 

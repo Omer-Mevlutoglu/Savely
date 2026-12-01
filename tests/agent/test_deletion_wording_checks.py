@@ -27,6 +27,7 @@ from tests.agent.agent_support import (
     MAX_STEPS,
     STATES_TIME_LIMIT,
     WARNS_IRREVERSIBLE,
+    agent_settings,
     build_agent,
     clear_deletion_wording,
     deletion_answer,
@@ -209,3 +210,45 @@ async def test_the_checks_log_reasons_and_probabilities_but_no_text(
     for text in deletion_wording("de").__dict__.values():
         assert text not in logged
     assert "ohne Platzhalter" not in logged
+
+
+class EmptyClassifier(ScriptedClassifier):
+    """A decision model whose result has no answer for any question."""
+
+    async def decide(
+        self, state: Sequence[ContentPart], questions: Sequence[Question]
+    ) -> DecisionResult:
+        self.calls.append((tuple(state), tuple(questions)))
+        return DecisionResult(answers={}, model="fake/decision", cost_usd=None)
+
+
+@pytest.mark.parametrize("threshold", [0.0, 0.01])
+@pytest.mark.parametrize(
+    "classifier_type",
+    [ScriptedClassifier, EmptyClassifier],
+    ids=["unanswered", "missing"],
+)
+async def test_a_question_the_decision_model_did_not_judge_is_refused_at_any_threshold(
+    session_factory: async_sessionmaker[AsyncSession],
+    saves: Saves,
+    classifier_type: type[ScriptedClassifier],
+    threshold: float,
+) -> None:
+    # SAV-55 review: at a threshold of 0, a question with no warning and no
+    # deadline passed because both unanswered checks counted as 0 >= 0. The
+    # settings now refuse 0; the agent refuses unanswered checks even so.
+    classifier = classifier_type()
+    settings = agent_settings().model_copy(update={"deletion_wording_min_probability": threshold})
+    unsafe = deletion_answer("de", warning="Okay.", confirm="Tippe {button}, {minutes} egal.")
+    under_test = build_agent(
+        session_factory,
+        [REQUEST, *[unsafe] * (MAX_STEPS - 1)],
+        classifier=classifier,
+        settings_object=settings,
+    )
+
+    with pytest.raises(AgentStepLimitError) as raised:
+        await under_test.agent.answer(turn(saves))
+
+    assert raised.value.rejections == ("deletion_unclear",) * (MAX_STEPS - 1)
+    assert len(classifier.calls) == MAX_STEPS - 1

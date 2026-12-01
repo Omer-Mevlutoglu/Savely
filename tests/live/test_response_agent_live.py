@@ -251,7 +251,10 @@ def _place_item(
 
 
 def env_example_agent_settings() -> AgentSettings:
-    """Return agent settings with the step limit, cap and output limit of `.env.example`.
+    """Return the agent settings of `.env.example`, unless the environment sets them.
+
+    An environment value wins, so the live check can compare settings, e.g.
+    `AGENT_REASONING_MAX_TOKENS=0` for no reasoning budget (SAV-55 review).
 
     Raises:
         KeyError: If `.env.example` lacks one of them.
@@ -261,8 +264,20 @@ def env_example_agent_settings() -> AgentSettings:
         name, separator, value = line.partition("=")
         if separator and name.strip() in AGENT_SETTINGS_FROM_ENV_EXAMPLE:
             values[name.strip()] = value.strip()
-    return agent_settings(
-        **{name.lower(): float(values[name]) for name in AGENT_SETTINGS_FROM_ENV_EXAMPLE}
+    effective = {
+        name: os.environ.get(name, values[name]) for name in AGENT_SETTINGS_FROM_ENV_EXAMPLE
+    }
+    return agent_settings(**{name.lower(): float(value) for name, value in effective.items()})
+
+
+def effective_settings_line(settings: AgentSettings) -> str:
+    """Return the settings a live run compares, for its log; nothing secret is in them."""
+    return (
+        f"max_steps={settings.agent_max_steps} "
+        f"max_results={settings.agent_max_results_per_answer} "
+        f"max_output_tokens={settings.agent_max_output_tokens} "
+        f"reasoning_max_tokens={settings.agent_reasoning_max_tokens} "
+        f"deletion_wording_min_probability={settings.deletion_wording_min_probability}"
     )
 
 
@@ -282,19 +297,22 @@ def build_live_agent(
         deletion_requests=MemoryDeletionRequests(),
         clock=FakeClock(),
     )
+    settings = env_example_agent_settings()
+    logger.info("live_settings %s", effective_settings_line(settings))
     return ResponseAgent(
         generator=model,
         classifier=clients.classifier,
         toolbox=toolbox,
         prompts=AGENT_PROMPTS,
-        settings=env_example_agent_settings(),
+        settings=settings,
     )
 
 
-def _describe(run: int, recorder: RecordingGenerator, answer: AgentAnswer) -> str:
+def describe_run(run: int, recorder: RecordingGenerator, answer: AgentAnswer) -> str:
+    """Summarize one live run: counts only. `model_calls` counts failed calls too."""
     return (
         f"run={run} prompts={AGENT_PROMPTS.version} answered_in={answer.language} "
-        f"model_calls={len(recorder.replies)} cut_offs={recorder.cut_offs} "
+        f"model_calls={len(recorder.requests)} cut_offs={recorder.cut_offs} "
         f"tools={recorder.tools_called} items={len(answer.messages.results)} "
         f"kept_for_more={len(answer.more_item_ids)} notices={sorted(answer.notices)} "
         f"completion_tokens={recorder.completion_tokens} "
@@ -319,7 +337,7 @@ async def test_the_agent_searches_and_answers_with_saved_items(
         AgentTurn(user_id=saves.user.id, country=saves.user.country, text=question)
     )
 
-    outcome = _describe(run, recorder, answer)
+    outcome = describe_run(run, recorder, answer)
     assert SEARCH_TOOLS & set(recorder.tools_called), f"no search tool was called: {outcome}"
     assert answer.messages.results, f"no saved item was sent: {outcome}"
     cap = env_example_agent_settings().agent_max_results_per_answer
@@ -351,7 +369,7 @@ async def test_the_agent_answers_any_language_and_an_unclear_message_without_fai
         AgentTurn(user_id=saves.user.id, country=saves.user.country, text=question)
     )
 
-    outcome = _describe(run, recorder, answer)
+    outcome = describe_run(run, recorder, answer)
     logger.info("live_answer %s", outcome)
     assert recorder.only_agent_steps, f"a call other than the agent's steps ran: {outcome}"
     if language is not None:
@@ -375,7 +393,7 @@ async def test_the_model_writes_a_deletion_question_the_decision_model_accepts(
         AgentTurn(user_id=saves.user.id, country=saves.user.country, text=request_text)
     )
 
-    outcome = _describe(1, recorder, answer)
+    outcome = describe_run(1, recorder, answer)
     logger.info("live_deletion %s", outcome)
     assert REQUEST_DATA_DELETION_TOOL in recorder.tools_called, outcome
     assert answer.deletion_confirmation is not None, f"no deletion question: {outcome}"

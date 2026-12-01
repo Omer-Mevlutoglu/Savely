@@ -153,7 +153,39 @@ class OutputTruncatedError(ModelResponseError):
 
 
 class SchemaOutputError(ModelResponseError):
-    """The model was asked for a JSON object and returned something else."""
+    """The model was asked for a JSON object and returned something else.
+
+    Attributes:
+        finish_reason: Why the model stopped, when the reply said; `length`
+            means the JSON was cut off at the output limit.
+        usage: The tokens the call used; `None` if not reported.
+        cost_usd: What the provider charged for the call; `None` if not reported.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        operation: str,
+        model: str,
+        finish_reason: str | None = None,
+        usage: TokenUsage | None = None,
+        cost_usd: float | None = None,
+    ) -> None:
+        """Create the error.
+
+        Args:
+            message: What went wrong, without the reply's content.
+            operation: The interface method that failed.
+            model: The configured id of the model that was called.
+            finish_reason: Why the model stopped, if known.
+            usage: The tokens the call used, if reported.
+            cost_usd: What the call cost, if reported.
+        """
+        super().__init__(message, operation=operation, model=model)
+        self.finish_reason = finish_reason
+        self.usage = usage
+        self.cost_usd = cost_usd
 
 
 class EmbeddingDimensionError(ModelResponseError):
