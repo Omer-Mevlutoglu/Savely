@@ -21,10 +21,19 @@ AREA_HINT_FIELD = "area_hint"
 
 
 class PlaceMention(EntityMention):
-    """One venue a post mentions."""
+    """One venue a post mentions, named or not.
 
-    name: NonEmptyText = Field(
-        description="The venue's name exactly as the post writes or says it."
+    A post can show a venue and say where it is without naming it ("the best
+    lasagna in Kadıköy"). Its mention then has no name, but keeps the area and
+    the cuisine, so search still finds it by them (SAV-49).
+    """
+
+    name: NonEmptyText | None = Field(
+        description=(
+            "The venue's own name exactly as the post writes or says it, e.g. 'Kronotrop'. "
+            "Null if the post does not name the venue. Never use the area, street, dish or "
+            "kind of place as the name; the area goes in area_hint."
+        )
     )
     area_hint: NonEmptyText | None = Field(
         description=(
@@ -41,14 +50,19 @@ class PlaceMention(EntityMention):
         )
     )
 
+    def is_named(self) -> bool:
+        """Return whether the post names the venue."""
+        return self.name is not None
+
 
 class PlaceExtraction(EntityExtraction):
     """What the text model extracts from a post about one or more places."""
 
     entities: tuple[PlaceMention, ...] = Field(
         description=(
-            "Every venue the post mentions, in order. A list post has several. "
-            "Empty if no venue is named."
+            "Every venue the post mentions, in order. A list post has several. A venue the "
+            "post does not name still gets an entry, with a null name, so where it is and "
+            "what it serves are kept. Empty if the post is about no particular venue."
         )
     )
 

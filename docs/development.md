@@ -638,6 +638,19 @@ Each test id names the language, the expected route and the text (`[ja-question-
 
 Post on SAV-39: the tested SHA (and SAV-38's head it contains), the decision model and endpoint (`DECISION_MODEL`, `OPENROUTER_DECISIONS_URL`), the threshold, the accuracy overall and per language, and every wrong route with its probability. Post SAV-38's results on SAV-38.
 
+### Live place extraction check
+
+`tests/live/test_place_extraction_live.py` checks that the **real text model** leaves a place's name empty when the post doesn't name the venue, instead of writing the area there (SAV-49, decision record 0017, "Update"). It runs the production extraction (`PIPELINE_PROMPTS`, the place schema, `EXTRACTION_TEMPERATURE` and `EXTRACTION_MAX_OUTPUT_TOKENS` from `.env.example`) on synthetic captions: five that place a venue without naming it, in Turkish, English, Spanish, Japanese and Arabic ("Kadıköy'de yediğim en iyi lazanya…"), which must come back with a null name and the area as a hint; and four that name it ("Lucali in Carroll Gardens, Brooklyn…"), which must keep the name. It needs no database and calls no other model. A run costs a fraction of a cent.
+
+Like the other checks it is opt-in, never runs in CI (`tests/live/test_place_extraction_live_gate.py` checks this offline) and is skipped without the live switch and the key. The owner runs it locally, never in an agent's worktree:
+
+```bash
+set -a; source .env; set +a      # needs the OPENROUTER_* and TEXT_* model settings
+LIVE_MODEL_TESTS=1 pytest tests/live/test_place_extraction_live.py -v --log-cli-level=INFO
+```
+
+Each case logs an `unnamed_place_case` or `named_place_case` line with the names and hints the model wrote. Post the tested SHA, the text model (`TEXT_MODEL`), the passed cases out of nine per language, and every failure line on SAV-49.
+
 ## Content types
 
 Every saved post gets an open **category** and **tags**, written by the text model in plain words and in any language ("restaurant", "car review", "ギターレッスン"). Nothing is picked from a list in code, and nothing is tied to a city, a country or a language (decision record 0005, SAV-26).
@@ -646,7 +659,7 @@ A **built-in type** exists only where a kind of post gets extra behaviour: more 
 
 | Built-in type | Fields added to the schema | Resolver | Extra search filters |
 |---|---|---|---|
-| `place` | per venue: `name`, `area_hint`, `cuisine` | `google_places` (Phase 2) | `area` (the entity's address, or the mention's `area_hint`), `near`, `open_now`, `cuisine`, `price` |
+| `place` | per venue: `name` (null when the post doesn't name the venue), `area_hint`, `cuisine` | `google_places` (Phase 2) | `area` (the entity's address, or the mention's `area_hint`), `near`, `open_now`, `cuisine`, `price` |
 | `movie` (also series) | per title: `title`, `year_hint` | `tmdb` (Phase 2) | `genre`, `year`, `streaming`, `watched` |
 | `study` | `subject`, `topic`, `format`, `key_points`, `resources`, `exam` | none | `subject`, `topic`, `format`, `exam` |
 | *(no built-in type)* | none: `summary`, `category` and `tags` only | none | none |
@@ -722,7 +735,7 @@ result.availability_gaps   # (movie, country) rows to fetch or refresh (SAV-15)
 ```
 
 1. **Check** the query against the content types: an unknown type or filter, or a value of the wrong kind, raises `SearchQueryError`. A streaming filter without the user's country raises `CountryRequiredError`, so the agent asks once.
-2. **Normalize** what the user wrote to a value in **their own** saves: an exact hit (their value, or a canonical value or verified alias in the vocabulary) needs no model call; otherwise Gemini Decision 1 picks one of their values or "none of these". No other user's values are ever read, and search never writes to the vocabulary.
+2. **Normalize** what the user wrote to a value in **their own** saves: an exact hit (their value, or a canonical value or verified alias in the vocabulary) needs no model call; otherwise Gemini Decision 1 picks one of their values or "none of these". An area is compared with full Unicode case folding, with dotted and dotless i alike, and an area saved in several spellings ("Kadıköy" and "kadıköy") is offered once and matched in all of them; collections, categories, tags and other filters keep one exact value. No other user's values are ever read, and search never writes to the vocabulary.
 3. **L0:** SQL/PostGIS filters, then pgvector ranking by the query text. The type's filters must all hold on the same place or title of a list post. Without a text, places near a point come nearest first, and everything else newest first.
 4. **L1:** if the embedding or the vector search fails, the same filters plus Postgres full-text search on the caption, summary and transcript.
 5. **L2:** with fewer than `SEARCH_MIN_RESULTS` results, a district or neighbourhood of a linked place widens to its city for linked places (mentions without an entity keep matching the area as written), tags and the type's other filters are dropped (a keyword match from L1 is kept), and items that are not fully indexed yet are searched by the words of the query. The result lists what was relaxed.
