@@ -1,6 +1,10 @@
+from collections.abc import Mapping
+from pathlib import Path
+
 import pytest
 from pydantic import ValidationError
 from pydantic_settings import DotEnvSettingsSource, EnvSettingsSource
+from pydantic_settings.sources.providers import dotenv as dotenv_module
 
 from scripts.spikes.video_models import production
 from scripts.spikes.video_models.production import (
@@ -73,3 +77,48 @@ def test_a_missing_committed_pipeline_setting_fails_even_if_the_environment_has_
 
     with pytest.raises(ValidationError, match="extraction_temperature"):
         production_pipeline_settings()
+
+
+# Bytes that are not UTF-8: a `.env` with them fails to decode if it is ever read.
+NOT_UTF8 = b"ESCALATION_TIMEOUT_SECONDS=\xff\xfe\xfa\n"
+
+
+@pytest.fixture
+def unreadable_dotenv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Put a synthetic `.env` that can't be decoded where pydantic-settings looks for one."""
+    dotenv = tmp_path / ".env"
+    dotenv.write_bytes(NOT_UTF8)
+    monkeypatch.chdir(tmp_path)
+    return dotenv
+
+
+@pytest.mark.usefixtures("unreadable_dotenv")
+def test_an_undecodable_dotenv_in_the_working_folder_is_never_read() -> None:
+    settings = candidate_model_settings(FAKE_KEY, "some/candidate")
+    pipeline = production_pipeline_settings()
+
+    values = env_example_values()
+    assert settings.escalation_timeout_seconds == float(values["escalation_timeout_seconds"])
+    assert pipeline.extraction_temperature == float(values["extraction_temperature"])
+
+
+@pytest.mark.usefixtures("unreadable_dotenv")
+def test_the_dotenv_source_is_built_without_a_file_to_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    files_asked_for: list[object] = []
+    read_env_files = DotEnvSettingsSource._read_env_files
+
+    def recording_read_env_files(source: DotEnvSettingsSource) -> Mapping[str, str | None]:
+        files_asked_for.append(source.env_file)
+        return read_env_files(source)
+
+    monkeypatch.setattr(DotEnvSettingsSource, "_read_env_files", recording_read_env_files)
+    monkeypatch.setattr(DotEnvSettingsSource, "_read_env_file", never_called)
+    monkeypatch.setattr(dotenv_module, "dotenv_values", never_called)
+
+    candidate_model_settings(FAKE_KEY, "some/candidate")
+    production_pipeline_settings()
+
+    assert files_asked_for
+    assert set(files_asked_for) == {None}

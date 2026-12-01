@@ -11,6 +11,11 @@ whose only source is the values passed in: pydantic-settings' environment,
 `.env.example` is therefore a validation error, never filled in from the
 environment, and the environment can't change a supplied value.
 
+pydantic-settings builds every source before `settings_customise_sources`
+chooses among them, and its dotenv source reads its files while it is built.
+So the subclasses also set `env_file=None`: the dotenv source is built with no
+file, and no `.env` is ever opened, even one that would not decode.
+
 Only three values differ from `.env.example`: the API key (from the
 environment, live runs only), the escalation model (the candidate) and the
 attempts per request (one, so every failure shows).
@@ -18,7 +23,7 @@ attempts per request (one, so every failure shows).
 
 from pathlib import Path
 
-from pydantic_settings import BaseSettings, PydanticBaseSettingsSource
+from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
 from app.config.models import ModelSettings
 from app.config.pipeline import PipelineSettings
@@ -31,6 +36,9 @@ _ASSIGNMENT = "="
 
 class _CommittedModelSettings(ModelSettings):
     """`ModelSettings` built from the values passed in, and nothing else."""
+
+    # The parent reads `.env`; this one never opens it, not even to discard it.
+    model_config = SettingsConfigDict(env_file=None)
 
     @classmethod
     def settings_customise_sources(
@@ -47,6 +55,9 @@ class _CommittedModelSettings(ModelSettings):
 
 class _CommittedPipelineSettings(PipelineSettings):
     """`PipelineSettings` built from the values passed in, and nothing else."""
+
+    # The parent reads `.env`; this one never opens it, not even to discard it.
+    model_config = SettingsConfigDict(env_file=None)
 
     @classmethod
     def settings_customise_sources(
