@@ -22,7 +22,7 @@ from app.agent.replies.templates import COLLECTION_MARK, FALLBACK_SAVE_NOTE
 from app.db.models import EnrichmentRun
 from app.models.errors import ModelUnavailableError
 from app.models.fakes import FakeEmbedder
-from app.pipeline.indexer import RetryLaterError
+from app.pipeline.indexer import IndexOutcome, RetryLaterError
 from app.pipeline.steps.classify import NONE_OF_THESE
 from tests.database import TEST_EMBEDDING_DIMENSION
 from tests.pipeline.harness import Pipeline, add_item, add_user
@@ -31,6 +31,7 @@ from tests.pipeline.support import (
     movie_extraction,
     open_extraction,
     place_extraction,
+    reply_without_save_note,
     structured_reply,
     transcript,
 )
@@ -217,3 +218,26 @@ async def test_a_retry_after_the_extraction_sends_the_note_without_asking_the_mo
     assert [text for _, text in pipeline.messenger.sent] == [note]
     assert len(pipeline.text_model.requests) == 1
     assert (await confirm_output(pipeline, item_id))["language"] == "de"
+
+
+async def test_a_reply_that_leaves_the_note_key_out_still_saves_and_sends_the_fallback(
+    pipeline: Pipeline,
+) -> None:
+    pipeline.classifier.content_type = NONE_OF_THESE
+    pipeline.script(
+        transcripts=[transcript("")],
+        fallback_transcripts=[transcript("")],
+        extractions=[reply_without_save_note(open_extraction())],
+    )
+    user_id = await add_user(pipeline.sessions, language="ar")
+    item_id = await add_item(pipeline.sessions, pipeline, capture_event(user_id))
+
+    outcome = await pipeline.indexer().index(user_id, item_id)
+
+    assert outcome is IndexOutcome.INDEXED
+    assert [text for _, text in pipeline.messenger.sent] == [FALLBACK_SAVE_NOTE]
+    assert FALLBACK_SAVE_NOTE == "Saved"
+    assert len(pipeline.text_model.requests) == 1
+    output = await confirm_output(pipeline, item_id)
+    assert output["note_problem"] == "missing"
+    assert (output["language"], output["language_choice"]) == ("en", "fallback_no_note")

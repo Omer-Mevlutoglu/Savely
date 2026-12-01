@@ -26,6 +26,7 @@ from tests.pipeline.support import (
     movie_extraction,
     open_extraction,
     place_extraction,
+    reply_without_save_note,
     structured_reply,
     study_extraction,
 )
@@ -329,3 +330,43 @@ async def test_the_save_note_survives_a_retry_and_an_older_output_has_none(
     assert (result.save_note, result.note_language) == (SAVE_NOTE, "tr")
     restored = ExtractionResult.from_output(older)
     assert (restored.save_note, restored.note_language) == (None, None)
+
+
+async def test_a_reply_that_leaves_the_save_note_key_out_keeps_its_extraction(
+    tmp_path: Path,
+) -> None:
+    text = FakeGenerator([reply_without_save_note(open_extraction())])
+
+    result = await extractor(tmp_path, text).extract(None, POST, NO_MEDIA, note_language="de")
+
+    assert result.save_note is None
+    assert result.document == open_extraction()
+    assert len(text.requests) == 1
+
+
+async def test_an_escalation_that_leaves_the_save_note_key_out_keeps_its_entity(
+    tmp_path: Path,
+) -> None:
+    text = FakeGenerator([reply_without_save_note(place_extraction())])
+    escalation = FakeGenerator(
+        [reply_without_save_note(place_extraction(("Sign Café", None)), model=ESCALATION_MODEL)]
+    )
+    media = await stored(tmp_path, MediaKind.VIDEO, "video.mp4")
+
+    result = await extractor(tmp_path, text, escalation).extract(
+        "place", POST, media, note_language="en"
+    )
+
+    assert result.escalation is Escalation.FOUND
+    assert result.document["entities"][0]["name"] == "Sign Café"  # type: ignore[index]
+    assert result.save_note is None
+
+
+async def test_a_reply_without_the_save_note_key_still_fails_on_broken_content(
+    tmp_path: Path,
+) -> None:
+    broken = {**open_extraction(), "category": ""}
+    text = FakeGenerator([reply_without_save_note(broken)])
+
+    with pytest.raises(ExtractionOutputError, match="category"):
+        await extractor(tmp_path, text).extract(None, POST, NO_MEDIA, note_language="en")

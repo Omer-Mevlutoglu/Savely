@@ -34,6 +34,7 @@ Its content is never quoted in the error.
 """
 
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from functools import cache
@@ -312,7 +313,7 @@ class Extractor:
                 model=result.model,
             )
         try:
-            extraction = schema.model_validate(result.structured)
+            extraction = schema.model_validate(_with_absent_note_as_null(result.structured))
         except ValidationError as error:
             locations = ", ".join(".".join(map(str, issue["loc"])) for issue in error.errors())
             raise ExtractionOutputError(
@@ -329,6 +330,18 @@ def _has_informative_mention(extraction: Extraction) -> bool:
     if not isinstance(extraction, EntityExtraction):
         return False
     return any(mention.model_dump(exclude_none=True) for mention in extraction.entities)
+
+
+def _with_absent_note_as_null(structured: Mapping[str, object]) -> Mapping[str, object]:
+    """Read a reply that left the save note out as one whose note is null.
+
+    The schema sent to the provider still requires the key. A reply without it
+    keeps its extraction, and the confirm step sends the English fallback;
+    anything else wrong in the reply still fails validation.
+    """
+    if SAVE_NOTE_FIELD in structured:
+        return structured
+    return {**structured, SAVE_NOTE_FIELD: None}
 
 
 @cache

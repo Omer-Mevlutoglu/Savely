@@ -250,6 +250,20 @@ def structured_reply(
     )
 
 
+def reply_without_save_note(
+    document: Mapping[str, object], *, model: str = TEXT_MODEL, cost_usd: float | None = 0.0002
+) -> GenerationResult:
+    """An extraction reply whose JSON leaves the `save_note` key out altogether."""
+    return GenerationResult(
+        text="",
+        structured=dict(document),
+        tool_calls=(),
+        finish_reason="stop",
+        model=model,
+        cost_usd=cost_usd,
+    )
+
+
 def transcript(
     text: str,
     *,
