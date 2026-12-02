@@ -78,8 +78,9 @@ up and logs it.
 `ChatOutcome`, or `retry`), and each part of it `chat_phase_timed`: `prepare`
 (steps 1 to 3, with the route's decision), `agent` (step 4), `send` (step 5,
 or the collection confirmation, the "done" message or the error message, named
-in `kind`) and `store` (step 6). A send also logs `since_received_ms`, from
-when the user sent the text, as the platform dated it. Records hold names,
+in `kind`) and `store` (step 6). A send that delivered every message also logs
+`since_received_ms`, from when the user sent the text, as the platform dated
+it; one stopped by the closed reply window ends `incomplete` without it. Records hold names,
 outcomes and durations, never a message or an id.
 """
 
@@ -105,7 +106,7 @@ from app.agent.agent import (
     ResponseAgent,
 )
 from app.agent.deletion_requests import PendingDeletion
-from app.agent.replies.answers import AnswerMessages, AnswerSender
+from app.agent.replies.answers import AnswerMessages, AnswerSender, DeliveryReport
 from app.agent.replies.deletion import confirms_deletion
 from app.agent.replies.messenger import MessengerError
 from app.agent.replies.templates import (
@@ -161,6 +162,7 @@ EMERGENCY_ERROR_TEXT: Final = (
 RUN_TIMED_EVENT: Final = "chat_run_timed"
 PHASE_TIMED_EVENT: Final = "chat_phase_timed"
 OUTCOME_RETRY: Final = "retry"
+OUTCOME_INCOMPLETE: Final = "incomplete"
 
 
 class ChatOutcome(StrEnum):
@@ -469,16 +471,16 @@ class ChatResponder:
                 if started is None:
                     return ChatOutcome.ALREADY_SENT
                 try:
-                    with _timed_send("collection_confirmation", message.received_at):
-                        await self._sender.send(
-                            labelled.profile.recipient_id,
-                            AnswerMessages(
-                                intro=confirmation.text,
-                                results=(),
-                                intro_reply_to_message_id=share_message_id,
-                            ),
-                            message.received_at,
-                        )
+                    await self._timed_send(
+                        "collection_confirmation",
+                        labelled.profile.recipient_id,
+                        AnswerMessages(
+                            intro=confirmation.text,
+                            results=(),
+                            intro_reply_to_message_id=share_message_id,
+                        ),
+                        message.received_at,
+                    )
                 except MessengerError as error:
                     logger.warning(
                         "collection_confirmation_failed", extra={"error": type(error).__name__}
@@ -537,13 +539,12 @@ class ChatResponder:
             if order is None:
                 return ChatOutcome.ALREADY_SENT
             try:
-                received_at = prepared.received.message.received_at
-                with _timed_send("answer", received_at) as timer:
-                    report = await self._sender.send(
-                        prepared.profile.recipient_id, answer.messages, received_at
-                    )
-                    timer.fields["results"] = len(answer.messages.results)
-                    timer.fields["complete"] = report.complete
+                report = await self._timed_send(
+                    "answer",
+                    prepared.profile.recipient_id,
+                    answer.messages,
+                    prepared.received.message.received_at,
+                )
             except MessengerError as error:
                 logger.warning("chat_answer_send_failed", extra={"error": type(error).__name__})
                 return ChatOutcome.SEND_FAILED
@@ -552,13 +553,42 @@ class ChatResponder:
     async def _send_after_deletion(self, prepared: _Prepared, answer: AgentAnswer) -> ChatOutcome:
         """Send the "done" message; the user is gone, so nothing is held, marked or stored."""
         try:
-            received_at = prepared.received.message.received_at
-            with _timed_send("deletion_done", received_at):
-                await self._sender.send(prepared.profile.recipient_id, answer.messages, received_at)
+            await self._timed_send(
+                "deletion_done",
+                prepared.profile.recipient_id,
+                answer.messages,
+                prepared.received.message.received_at,
+            )
         except MessengerError as error:
             logger.warning("chat_answer_send_failed", extra={"error": type(error).__name__})
             return ChatOutcome.SEND_FAILED
         return ChatOutcome.ANSWERED
+
+    async def _timed_send(
+        self,
+        kind: str,
+        recipient_id: str,
+        messages: AnswerMessages,
+        received_at: datetime,
+    ) -> DeliveryReport:
+        """Send messages, and time it as a `send` phase named `kind`.
+
+        Only a send that delivered every message logs `since_received_ms`, the
+        user's wait; one that stopped at the reply window ends `incomplete`.
+
+        Raises:
+            MessengerError: If sending failed.
+        """
+        with _timed_phase("send") as timer:
+            timer.fields["kind"] = kind
+            report = await self._sender.send(recipient_id, messages, received_at)
+            timer.fields["results"] = len(messages.results)
+            timer.fields["complete"] = report.complete
+            if report.complete:
+                timer.fields["since_received_ms"] = milliseconds_since(received_at)
+            else:
+                timer.outcome = OUTCOME_INCOMPLETE
+        return report
 
     def _exchange(
         self, prepared: _Prepared, answer: AgentAnswer, request: PendingDeletion | None
@@ -669,13 +699,12 @@ class ChatResponder:
             if await self._memory.start_reply(prepared.user_id, prepared.receipt_id, None) is None:
                 return ChatOutcome.ALREADY_SENT
             try:
-                received_at = prepared.received.message.received_at
-                with _timed_send("error_message", received_at):
-                    await self._sender.send(
-                        prepared.profile.recipient_id,
-                        AnswerMessages(intro=EMERGENCY_ERROR_TEXT, results=()),
-                        received_at,
-                    )
+                await self._timed_send(
+                    "error_message",
+                    prepared.profile.recipient_id,
+                    AnswerMessages(intro=EMERGENCY_ERROR_TEXT, results=()),
+                    prepared.received.message.received_at,
+                )
             except MessengerError as send_error:
                 logger.warning("chat_error_send_failed", extra={"error": type(send_error).__name__})
         return ChatOutcome.FAILED
@@ -686,15 +715,6 @@ def _timed_phase(phase: str) -> Iterator[Timer]:
     """Time one part of a try, and name it in the timing records logged inside."""
     with log_context(phase=phase), timed(logger, PHASE_TIMED_EVENT, phase=phase) as timer:
         yield timer
-
-
-@contextmanager
-def _timed_send(kind: str, received_at: datetime) -> Iterator[Timer]:
-    """Time one send, and log how long after the user's text it ended."""
-    with _timed_phase("send") as timer:
-        timer.fields["kind"] = kind
-        yield timer
-        timer.fields["since_received_ms"] = milliseconds_since(received_at)
 
 
 def _prepared_outcome(step: _Prepared | _Labelled | _Sent | ChatOutcome) -> str:

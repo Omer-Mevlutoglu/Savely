@@ -181,6 +181,7 @@ def build_toolbox(
         max_value_length=pipeline_settings.vocab_max_value_length,
         phone_min_digits=pipeline_settings.vocab_phone_min_digits,
         match_candidates=pipeline_settings.vocab_match_candidates,
+        normalize_concurrency=pipeline_settings.vocab_normalize_concurrency,
     )
     deletion_requests = RedisDeletionRequests(redis)
     eraser = UserDataEraser(

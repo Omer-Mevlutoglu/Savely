@@ -207,6 +207,7 @@ async def start_worker(ctx: JobContext) -> None:
         max_value_length=pipeline_settings.vocab_max_value_length,
         phone_min_digits=pipeline_settings.vocab_phone_min_digits,
         match_candidates=pipeline_settings.vocab_match_candidates,
+        normalize_concurrency=pipeline_settings.vocab_normalize_concurrency,
     )
     # Instagram is the only platform with a messenger so far (ARCHITECTURE §3.1).
     confirmer = SaveConfirmer(InstagramMessenger(messenger_http, get_messenger_settings()))

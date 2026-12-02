@@ -14,15 +14,19 @@ import pytest
 
 from app.agent.agent import STEP_TIMED_EVENT, TOOL_TIMED_EVENT
 from app.agent.chat import PHASE_TIMED_EVENT, RUN_TIMED_EVENT, ChatOutcome, RetryLaterError
-from app.agent.tools import SEARCH_ITEMS_TOOL
+from app.agent.tools import GET_ITEM_TOOL, SEARCH_ITEMS_TOOL, UNKNOWN_TOOL, loggable_tool_name
 from app.agent.worker import ChatWorkerResources, answer_chat_message
 from app.logging_config import timed
 from app.models.errors import ModelUnavailableError
+from scripts.timing_summary import summarize
 from tests.agent.agent_support import cut_off_answer, final_answer, text_reply, tool_calls
 from tests.agent.chat_support import ChatStores, build_chat, seed_place
 
 SENDER_ID = "1000000000000193"
 PRIVATE_TEXT = "synthetic private question"
+# A made-up tool name can be anything the model wrote, even private text.
+PRIVATE_TOOL_NAME = "ask synthetic.person@example.test"
+PRIVATE_ITEM_ID = "synthetic-private-not-an-id"
 MODEL_DOWN = ModelUnavailableError("synthetic outage", operation="generate", model="fake/text")
 
 
@@ -174,6 +178,106 @@ async def test_chat_timing_records_hold_no_text_or_id_of_the_user_or_message(
     for identifier in (user_id, receipt, item.id):
         assert str(identifier) not in logged
     assert SENDER_ID not in logged
+
+
+def summary_of(caplog: pytest.LogCaptureFixture) -> str:
+    """The timing summary of the captured records, as of the worker's JSON lines."""
+    return summarize(
+        [{**record.__dict__, "message": record.getMessage()} for record in caplog.records]
+    )
+
+
+def summary_row(summary: str, table: str, part: str) -> str | None:
+    section = summary.split(f"### {table}\n", 1)[1].split("###", 1)[0]
+    return next((line for line in section.splitlines() if line.startswith(f"| {part} |")), None)
+
+
+async def test_a_tool_name_that_is_no_tool_is_logged_as_unknown_tool(
+    chat_stores: ChatStores, caplog: pytest.LogCaptureFixture
+) -> None:
+    user_id = await chat_stores.new_user(SENDER_ID)
+    chat = build_chat(
+        chat_stores,
+        [tool_calls((PRIVATE_TOOL_NAME, {})), final_answer("en", "Nothing saved yet.")],
+    )
+    receipt = await chat_stores.send_text(user_id, PRIVATE_TEXT)
+
+    assert await chat.responder.respond(user_id, receipt, last_try=False) is ChatOutcome.ANSWERED
+
+    assert values(caplog, TOOL_TIMED_EVENT, "tool", "outcome") == [
+        ("begin_turn", "ok"),
+        (UNKNOWN_TOOL, "error"),
+        ("result_cards", "ok"),
+    ]
+    assert values(caplog, "agent_tool_called", "tool") == [(UNKNOWN_TOOL,)]
+    logged = " ".join(str(record.__dict__) for record in caplog.records)
+    assert "synthetic.person" not in logged
+    summary = summary_of(caplog)
+    assert "synthetic.person" not in summary
+    assert summary_row(summary, "Chat: tool calls", UNKNOWN_TOOL) is not None
+    # Every tool the model is offered is logged under its own name.
+    offered = [tool.name for tool in chat.agent.generator.requests[0].tools]
+    assert offered and [loggable_tool_name(name) for name in offered] == offered
+
+
+async def test_a_tool_that_returns_an_error_is_timed_as_an_error_without_its_text(
+    chat_stores: ChatStores, caplog: pytest.LogCaptureFixture
+) -> None:
+    user_id = await chat_stores.new_user(SENDER_ID)
+    item = await seed_place(
+        chat_stores, user_id, "Synthetic Meze", district="Beşiktaş", price="cheap", saved_days_ago=1
+    )
+    chat = build_chat(
+        chat_stores,
+        [
+            tool_calls((GET_ITEM_TOOL, {"item_id": PRIVATE_ITEM_ID})),
+            tool_calls((SEARCH_ITEMS_TOOL, {"category": "restaurant"})),
+            final_answer("en", "Your restaurant:", [item.id]),
+        ],
+    )
+    receipt = await chat_stores.send_text(user_id, PRIVATE_TEXT)
+
+    assert await chat.responder.respond(user_id, receipt, last_try=False) is ChatOutcome.ANSWERED
+
+    assert values(caplog, TOOL_TIMED_EVENT, "tool", "outcome", "error") == [
+        ("begin_turn", "ok", None),
+        (GET_ITEM_TOOL, "error", None),
+        (SEARCH_ITEMS_TOOL, "ok", None),
+        ("result_cards", "ok", None),
+    ]
+    logged = " ".join(str(record.__dict__) for record in caplog.records)
+    assert PRIVATE_ITEM_ID not in logged
+    summary = summary_of(caplog)
+    get_item = summary_row(summary, "Chat: tool calls", GET_ITEM_TOOL)
+    search = summary_row(summary, "Chat: tool calls", SEARCH_ITEMS_TOOL)
+    assert get_item is not None and get_item.endswith("| error: 1 |")
+    assert search is not None and search.endswith("| - |")
+
+
+async def test_an_answer_stopped_by_the_closed_window_is_timed_as_incomplete_without_a_wait(
+    chat_stores: ChatStores, caplog: pytest.LogCaptureFixture
+) -> None:
+    user_id = await chat_stores.new_user(SENDER_ID)
+    chat = build_chat(chat_stores, [final_answer("en", "Too late.")])
+    # Sent long before the mock Send API's clock: Instagram's window has closed.
+    chat_stores.texts_sent = -int(timedelta(days=2).total_seconds() // 60)
+    receipt = await chat_stores.send_text(user_id, PRIVATE_TEXT)
+
+    outcome = await chat.responder.respond(user_id, receipt, last_try=False)
+
+    assert outcome is ChatOutcome.OUTSIDE_REPLY_WINDOW
+    send = records(caplog, PHASE_TIMED_EVENT)[2]
+    assert (send.phase, send.kind, send.outcome, send.complete) == (  # type: ignore[attr-defined]
+        "send",
+        "answer",
+        "incomplete",
+        False,
+    )
+    assert not hasattr(send, "since_received_ms")
+    summary = summary_of(caplog)
+    assert summary_row(summary, "Chat: text to answer", "send / answer") is None
+    send_row = summary_row(summary, "Chat: phases", "send / answer")
+    assert send_row is not None and send_row.endswith("| incomplete: 1 |")
 
 
 @dataclass

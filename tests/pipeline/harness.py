@@ -48,6 +48,7 @@ RULES = VocabularyRules(
     max_value_length=40,
     phone_min_digits=7,
     match_candidates=3,
+    normalize_concurrency=4,
 )
 
 

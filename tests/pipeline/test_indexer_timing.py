@@ -5,21 +5,30 @@ Every caption, transcript and name is synthetic.
 """
 
 import logging
+from datetime import datetime
 from pathlib import Path
 
 import pytest
-from sqlalchemy import update
+from sqlalchemy import delete, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.db.models import ItemStatus, SavedItem
+from app.agent.replies.messenger import (
+    MessengerDeliveryUnknownError,
+    OutgoingMessage,
+    SendResult,
+    SendStatus,
+)
+from app.db.models import ItemStatus, PlatformAccount, SavedItem
 from app.models.errors import ModelUnavailableError
 from app.models.timed import MODEL_CALL_EVENT
 from app.pipeline.indexer import RUN_TIMED_EVENT, STEP_TIMED_EVENT, IndexOutcome, RetryLaterError
 from app.pipeline.media.tools import MediaProbe
 from app.pipeline.steps.fetch import PHASE_TIMED_EVENT
+from scripts.timing_summary import summarize
 from tests.pipeline.harness import Pipeline, add_item, add_user
 from tests.pipeline.support import (
     ESCALATION_MODEL,
+    RecordingMessenger,
     capture_event,
     open_extraction,
     place_extraction,
@@ -59,10 +68,19 @@ def records(caplog: pytest.LogCaptureFixture, event: str) -> list[logging.LogRec
 
 
 def steps(caplog: pytest.LogCaptureFixture) -> list[tuple[str, str]]:
-    return [
+    """The parts in the order they were logged; classify before speech-to-text.
+
+    The two run at the same time and each is logged when it ends, so either
+    may come first.
+    """
+    logged = [
         (record.step, record.outcome)  # type: ignore[attr-defined]
         for record in records(caplog, STEP_TIMED_EVENT)
     ]
+    for index in range(len(logged) - 1):
+        if (logged[index][0], logged[index + 1][0]) == ("transcribe", "classify"):
+            logged[index], logged[index + 1] = logged[index + 1], logged[index]
+    return logged
 
 
 def step_record(caplog: pytest.LogCaptureFixture, step: str) -> logging.LogRecord:
@@ -252,6 +270,8 @@ async def test_a_run_past_its_deadline_times_the_step_as_cancelled_and_the_run_a
     pipeline: Pipeline, caplog: pytest.LogCaptureFixture
 ) -> None:
     pipeline.classifier.stalled_calls = 1
+    # Speech-to-text runs while classify hangs, and finishes.
+    pipeline.script(transcripts=[transcript(PRIVATE_SPEECH)])
     user_id = await add_user(pipeline.sessions)
     item_id = await add_item(pipeline.sessions, pipeline, capture_event(user_id))
 
@@ -260,8 +280,13 @@ async def test_a_run_past_its_deadline_times_the_step_as_cancelled_and_the_run_a
 
     classify = step_record(caplog, "classify")
     assert (classify.outcome, classify.error) == ("cancelled", "CancelledError")  # type: ignore[attr-defined]
-    call = records(caplog, MODEL_CALL_EVENT)[0]
+    call = next(
+        record
+        for record in records(caplog, MODEL_CALL_EVENT)
+        if record.role == "classifier"  # type: ignore[attr-defined]
+    )
     assert (call.step, call.outcome) == ("classify", "cancelled")  # type: ignore[attr-defined]
+    assert step_record(caplog, "transcribe").outcome == "done"  # type: ignore[attr-defined]
     assert records(caplog, RUN_TIMED_EVENT)[0].outcome == "retry"  # type: ignore[attr-defined]
 
 
@@ -313,3 +338,89 @@ async def test_timing_records_hold_no_caption_transcript_or_media_link(
     logged = " ".join(str(record.__dict__) for record in timing)
     assert "synthetic private" not in logged
     assert str(event.media_url) not in logged
+
+
+# --- The confirmation: only a delivered note is the user's wait ------------------
+
+
+class ClosedWindowMessenger(RecordingMessenger):
+    async def send(
+        self, recipient_id: str, message: OutgoingMessage, last_user_message_at: datetime
+    ) -> SendResult:
+        return SendResult(status=SendStatus.OUTSIDE_REPLY_WINDOW, message_id=None, attempts=0)
+
+
+class FailingMessenger(RecordingMessenger):
+    async def send(
+        self, recipient_id: str, message: OutgoingMessage, last_user_message_at: datetime
+    ) -> SendResult:
+        raise MessengerDeliveryUnknownError(
+            "synthetic timeout", status=None, error_code=None, error_subcode=None, attempts=1
+        )
+
+
+async def index_one(pipeline: Pipeline, *, without_recipient: bool = False) -> None:
+    pipeline.script(
+        transcripts=[transcript(PRIVATE_SPEECH)],
+        extractions=[structured_reply(open_extraction())],
+    )
+    user_id = await add_user(pipeline.sessions)
+    if without_recipient:
+        async with pipeline.sessions() as session, session.begin():
+            await session.execute(delete(PlatformAccount).where(PlatformAccount.user_id == user_id))
+    item_id = await add_item(pipeline.sessions, pipeline, capture_event(user_id))
+    assert await pipeline.indexer().index(user_id, item_id) is IndexOutcome.INDEXED
+
+
+@pytest.mark.parametrize(
+    ("messenger", "without_recipient", "outcome", "reason"),
+    [
+        (FailingMessenger(), False, "failed", "MessengerDeliveryUnknownError"),
+        (ClosedWindowMessenger(), False, "outside_reply_window", None),
+        (RecordingMessenger(), True, "skipped", "no_recipient"),
+    ],
+    ids=["failed", "outside-window", "no-recipient"],
+)
+async def test_a_note_that_was_not_delivered_keeps_its_outcome_and_no_wait(
+    pipeline: Pipeline,
+    caplog: pytest.LogCaptureFixture,
+    messenger: RecordingMessenger,
+    without_recipient: bool,
+    outcome: str,
+    reason: str | None,
+) -> None:
+    pipeline.messenger = messenger
+
+    await index_one(pipeline, without_recipient=without_recipient)
+
+    confirm = step_record(caplog, "confirm")
+    assert (confirm.outcome, confirm.reason) == (outcome, reason)  # type: ignore[attr-defined]
+    assert not hasattr(confirm, "since_received_ms")
+    summary = summarize([logged(record) for record in caplog.records])
+    assert row(summary, "Indexing: share to saved note", "confirm") is None
+    confirm_row = row(summary, "Indexing: steps", "confirm")
+    assert confirm_row is not None and confirm_row.endswith(f"| {outcome}: 1 |")
+
+
+async def test_a_delivered_note_is_the_users_wait_in_the_summary(
+    pipeline: Pipeline, caplog: pytest.LogCaptureFixture
+) -> None:
+    await index_one(pipeline)
+
+    confirm = step_record(caplog, "confirm")
+    assert confirm.outcome == "done"  # type: ignore[attr-defined]
+    assert not hasattr(confirm, "reason")
+    summary = summarize([logged(record) for record in caplog.records])
+    confirm_row = row(summary, "Indexing: share to saved note", "confirm")
+    assert confirm_row is not None and confirm_row.startswith("| confirm | 1 |")
+
+
+def logged(record: logging.LogRecord) -> dict[str, object]:
+    """A captured record as the JSON line the worker writes."""
+    return {**record.__dict__, "message": record.getMessage()}
+
+
+def row(summary: str, table: str, part: str) -> str | None:
+    """The summary's row of one part in one table, or `None`."""
+    section = summary.split(f"### {table}\n", 1)[1].split("###", 1)[0]
+    return next((line for line in section.splitlines() if line.startswith(f"| {part} |")), None)

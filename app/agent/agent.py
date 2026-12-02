@@ -92,7 +92,9 @@ step's number, its kind (`tool_step` or `answer_step`), the outcome
 (`tool_calls`, `reply`, or `error` with the error's class name, such as
 `SchemaOutputError` for a cut-off answer) and `duration_ms`. Each tool call,
 and the toolbox's own `begin_turn` and `result_cards`, logs `agent_tool_timed`
-with the tool's name. Never the arguments, the results or the reply.
+with the tool's name, or `unknown_tool` for a name that is no tool's. A tool
+that returned an error to the model ends `error`. Never the arguments, the
+results or the reply.
 """
 
 import json
@@ -120,9 +122,10 @@ from app.agent.tools import (
     Toolbox,
     ToolContext,
     UserTools,
+    loggable_tool_name,
 )
 from app.config.agent import AgentSettings
-from app.logging_config import log_context, timed
+from app.logging_config import OUTCOME_ERROR, log_context, timed
 from app.models.base import (
     Answer,
     Classifier,
@@ -686,12 +689,13 @@ class ResponseAgent:
         """Run the reply's tool calls in order; stop at once if one deleted the user."""
         messages = [Message(role="assistant", content=result.text, tool_calls=result.tool_calls)]
         for tool_call in result.tool_calls:
-            with (
-                log_context(tool=tool_call.name),
-                timed(logger, TOOL_TIMED_EVENT, tool=tool_call.name) as timer,
-            ):
+            tool = loggable_tool_name(tool_call.name)
+            with log_context(tool=tool), timed(logger, TOOL_TIMED_EVENT, tool=tool) as timer:
                 outcome = await state.tools.call(tool_call)
                 timer.fields["offered_items"] = len(outcome.offered_item_ids)
+                if outcome.is_error:
+                    # The error's text goes to the model only; it may quote the user.
+                    timer.outcome = OUTCOME_ERROR
             if outcome.completion is not None:
                 return messages, outcome.completion
             state.allowed_item_ids.update(outcome.offered_item_ids)
