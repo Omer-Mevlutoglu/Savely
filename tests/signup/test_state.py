@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from arq.connections import ArqRedis
 
-from app.signup.state import FAILED_CLAIMS_WINDOW, SignupState
+from app.signup.state import FAILED_CLAIMS_WINDOW, REPLY_JOBS_WINDOW, SignupState
 
 PLATFORM = "instagram"
 NOW = datetime(2026, 12, 2, 12, 0, tzinfo=UTC)
@@ -89,11 +89,23 @@ async def test_erasing_a_sender_removes_every_signup_key(
 ) -> None:
     await state.take_reminder_slot(PLATFORM, sender_id, INTERVAL)
     await state.record_failed_claim(PLATFORM, sender_id, "mid-1", NOW)
-    assert len(await signup_keys(ingestion_redis, sender_id)) == 2
+    await state.remember_reply_job(PLATFORM, sender_id, "synthetic-job")
+    assert len(await signup_keys(ingestion_redis, sender_id)) == 3
 
     await state.erase_sender(PLATFORM, sender_id)
 
     assert await signup_keys(ingestion_redis, sender_id) == []
+
+
+async def test_the_queued_replies_of_a_sender_are_remembered_until_arq_would_drop_them(
+    state: SignupState, ingestion_redis: ArqRedis, sender_id: str
+) -> None:
+    await state.remember_reply_job(PLATFORM, sender_id, "synthetic-job-2")
+    await state.remember_reply_job(PLATFORM, sender_id, "synthetic-job-1")
+
+    assert await state.reply_jobs(PLATFORM, sender_id) == ["synthetic-job-1", "synthetic-job-2"]
+    (key,) = await signup_keys(ingestion_redis, sender_id)
+    assert 0 < await ingestion_redis.ttl(key) <= REPLY_JOBS_WINDOW.total_seconds()
 
 
 @pytest.fixture

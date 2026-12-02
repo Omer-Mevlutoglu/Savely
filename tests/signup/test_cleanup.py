@@ -18,8 +18,9 @@ from app.db.models import (
     PairingStatus,
     ProviderAccountDeletion,
     ProviderDeletionReason,
+    WebIdentity,
 )
-from app.signup.cleanup import SignupCleanup
+from app.signup.cleanup import ErasureState, ProviderAccountDeletions, SignupCleanup
 from tests.signup.support import (
     NOW,
     add_linked_account,
@@ -36,6 +37,16 @@ BATCH_SIZE = 10
 LONG_AGO = NOW - timedelta(hours=2)
 
 
+def build_deletions(
+    session_factory: async_sessionmaker[AsyncSession],
+    provider: FakeAuthProvider,
+    now: datetime = NOW,
+) -> ProviderAccountDeletions:
+    return ProviderAccountDeletions(
+        session_factory, provider, request_retention=REQUEST_RETENTION, clock=lambda: now
+    )
+
+
 def build_cleanup(
     session_factory: async_sessionmaker[AsyncSession],
     provider: FakeAuthProvider,
@@ -44,7 +55,7 @@ def build_cleanup(
 ) -> SignupCleanup:
     return SignupCleanup(
         session_factory,
-        provider,
+        build_deletions(session_factory, provider, now),
         batch_size=batch_size,
         request_retention=REQUEST_RETENTION,
         unlinked_account_ttl=UNLINKED_TTL,
@@ -206,7 +217,7 @@ async def test_a_due_account_is_deleted_at_the_provider_and_forgotten(
     assert await recorded(session_factory, not_yet) is not None
 
 
-async def test_an_account_linked_in_the_meantime_is_kept(
+async def test_an_unlinked_account_linked_in_the_meantime_is_kept(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     provider = FakeAuthProvider()
@@ -307,12 +318,101 @@ async def test_accounts_can_be_deleted_right_away(
             delete_after=NOW + timedelta(days=1),
         )
 
-    await build_cleanup(session_factory, provider).delete_accounts_now(
+    deleted = await build_deletions(session_factory, provider).delete_accounts_now(
         [ProviderAccount(provider.name, provider_user_id)]
     )
 
+    assert deleted
     assert provider.deleted_users == [provider_user_id]
     assert await recorded(session_factory, provider_user_id) is None
+
+
+async def test_deleting_right_away_reports_a_provider_failure(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    provider = FakeAuthProvider(fail_next={"delete_user": AuthProviderError("synthetic outage")})
+    provider_user_id = new_provider_user_id()
+    async with session_factory.begin() as session:
+        await record_deletion(
+            session, provider, provider_user_id, reason=ProviderDeletionReason.ERASED
+        )
+
+    deleted = await build_deletions(session_factory, provider).delete_accounts_now(
+        [ProviderAccount(provider.name, provider_user_id)]
+    )
+
+    assert not deleted
+    assert await recorded(session_factory, provider_user_id) is not None
+
+
+async def test_an_erased_account_is_deleted_even_if_its_email_signed_up_again(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    provider = FakeAuthProvider()
+    provider_user_id = new_provider_user_id()
+    async with session_factory.begin() as session:
+        user_id = await add_linked_account(session, new_sender())
+        await add_web_identity(session, user_id, provider_user_id, provider=provider.name)
+        await record_deletion(
+            session, provider, provider_user_id, reason=ProviderDeletionReason.ERASED
+        )
+
+    report = await build_cleanup(session_factory, provider).sweep()
+
+    assert report.accounts_deleted == 1
+    assert provider.deleted_users == [provider_user_id]
+    async with session_factory() as session:
+        identities = select(WebIdentity).where(WebIdentity.provider_user_id == provider_user_id)
+        assert (await session.execute(identities)).first() is None
+
+
+@pytest.mark.parametrize("reason", [None, ProviderDeletionReason.NEVER_LINKED])
+async def test_finishing_an_erasure_leaves_an_account_that_was_not_erased(
+    session_factory: async_sessionmaker[AsyncSession], reason: ProviderDeletionReason | None
+) -> None:
+    provider = FakeAuthProvider()
+    provider_user_id = new_provider_user_id()
+    if reason is not None:
+        async with session_factory.begin() as session:
+            await record_deletion(session, provider, provider_user_id, reason=reason)
+
+    state = await build_deletions(session_factory, provider).finish_erasure(provider_user_id)
+
+    assert state is ErasureState.NONE
+    assert provider.deleted_users == []
+
+
+async def test_finishing_an_erasure_deletes_the_account_now(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    provider = FakeAuthProvider()
+    provider_user_id = new_provider_user_id()
+    async with session_factory.begin() as session:
+        await record_deletion(
+            session, provider, provider_user_id, reason=ProviderDeletionReason.ERASED
+        )
+
+    state = await build_deletions(session_factory, provider).finish_erasure(provider_user_id)
+
+    assert state is ErasureState.DELETED_NOW
+    assert provider.deleted_users == [provider_user_id]
+    assert await recorded(session_factory, provider_user_id) is None
+
+
+async def test_an_erasure_the_provider_cannot_finish_stays_pending(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    provider = FakeAuthProvider(fail_next={"delete_user": AuthProviderError("synthetic outage")})
+    provider_user_id = new_provider_user_id()
+    async with session_factory.begin() as session:
+        await record_deletion(
+            session, provider, provider_user_id, reason=ProviderDeletionReason.ERASED
+        )
+
+    state = await build_deletions(session_factory, provider).finish_erasure(provider_user_id)
+
+    assert state is ErasureState.PENDING
+    assert await recorded(session_factory, provider_user_id) is not None
 
 
 async def test_no_account_id_is_logged(

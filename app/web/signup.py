@@ -42,7 +42,13 @@ from app.auth.base import (
 from app.config.auth import INSTAGRAM_CHAT_LINK_BASE, AuthSettings
 from app.config.base import SECONDS_PER_MINUTE
 from app.signup.web_repository import WebAnswer
-from app.signup.website import CodeRefusal, IssuedCode, PageState, SignupWebsite
+from app.signup.website import (
+    AccountDeletionPendingError,
+    CodeRefusal,
+    IssuedCode,
+    PageState,
+    SignupWebsite,
+)
 from app.web.forms import FormError, FormTooLargeError, csrf_matches, new_csrf_token, read_form
 
 logger = logging.getLogger(__name__)
@@ -305,6 +311,15 @@ class _Pages:
         return self.render(request, "error.html", status_code, heading=heading, message=message)
 
     def provider_failed(self, request: Request, error: AuthProviderError) -> Response:
+        if isinstance(error, AccountDeletionPendingError):
+            logger.info("signup_account_deletion_pending")
+            return self.error(
+                request,
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                "Almost ready",
+                "We're still removing your earlier Savely sign-in. "
+                "Please try again in a few minutes.",
+            )
         if isinstance(error, RateLimitedError):
             return self.error(
                 request,

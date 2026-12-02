@@ -24,6 +24,7 @@ from app.ingestion.jobs import ArqJobQueue, create_arq_redis
 from app.ingestion.service import IngestionService
 from app.ingestion.session_state import RedisIngestionState
 from app.logging_config import configure_logging
+from app.signup.cleanup import ProviderAccountDeletions
 from app.signup.gate import SignupGate
 from app.signup.state import SignupState
 from app.signup.website import SignupWebsite
@@ -96,7 +97,12 @@ def create_app(
     provider = auth_provider or StytchAuthProvider(http_client, get_auth_provider_settings())
     signup_state = SignupState(redis)
     gate = SignupGate(sessions, signup_state, job_queue, signup_settings, provider.name)
-    website = SignupWebsite(sessions, signup_state, job_queue, provider, signup_settings)
+    deletions = ProviderAccountDeletions(
+        sessions,
+        provider,
+        request_retention=timedelta(minutes=signup_settings.web_session_minutes),
+    )
+    website = SignupWebsite(sessions, signup_state, job_queue, provider, deletions, signup_settings)
 
     @asynccontextmanager
     async def close_connections_on_shutdown(_: FastAPI) -> AsyncIterator[None]:

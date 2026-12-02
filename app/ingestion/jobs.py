@@ -207,7 +207,8 @@ class ArqJobQueue:
         """Remove jobs from every queue, with their retry state and kept results.
 
         A job a worker is running at this moment finishes. arq then keeps its
-        result, which holds only the job's ids.
+        result with the job's arguments, unless the job is registered with
+        `keep_result=0`, as signup replies are.
 
         Args:
             job_ids: The ids of the jobs.

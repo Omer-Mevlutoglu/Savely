@@ -7,6 +7,9 @@ platform and the sender's platform id, `savely:signup:<platform>:<sender id>:<na
   `SIGNUP_REMINDER_INTERVAL_SECONDS`.
 - `failed_claims` (sorted set): the message ids of the sender's wrong codes,
   scored by when they arrived.
+- `reply_jobs` (set): the ids of the signup replies queued for the sender, so
+  "delete my data" can take them off the queue. Their arguments hold the
+  sender's platform id.
 
 The website's verified emails are counted the same way, under the auth
 provider's account id, `savely:signup:web:<provider user id>:codes` (sorted
@@ -16,9 +19,11 @@ Nothing else is kept: no message text, no code, no email. Every key expires by
 itself, and "delete my data" deletes them for each of the user's accounts.
 """
 
+from collections.abc import Awaitable
 from datetime import datetime, timedelta
-from typing import Final
+from typing import Final, cast
 
+from arq.constants import expires_extra_ms
 from redis.asyncio import Redis
 
 from app.config.base import SECONDS_PER_HOUR
@@ -26,13 +31,16 @@ from app.config.base import SECONDS_PER_HOUR
 _KEY_PREFIX: Final = "savely:signup"
 _REMINDER: Final = "reminder"
 _FAILED_CLAIMS: Final = "failed_claims"
-_ALL_KEY_NAMES: Final = (_REMINDER, _FAILED_CLAIMS)
+_REPLY_JOBS: Final = "reply_jobs"
+_ALL_KEY_NAMES: Final = (_REMINDER, _FAILED_CLAIMS, _REPLY_JOBS)
 _WEB: Final = "web"
 _CODES: Final = "codes"
 # Wrong codes are counted over the last hour (`PAIRING_MAX_FAILED_CLAIMS_PER_HOUR`).
 FAILED_CLAIMS_WINDOW: Final = timedelta(seconds=SECONDS_PER_HOUR)
 # So are codes handed out (`PAIRING_MAX_CODES_PER_HOUR`).
 CODES_WINDOW: Final = timedelta(seconds=SECONDS_PER_HOUR)
+# arq drops a job that waited this long in the queue, so no reply job outlives it.
+REPLY_JOBS_WINDOW: Final = timedelta(milliseconds=expires_extra_ms)
 
 
 def _key(platform: str, sender_id: str, name: str) -> str:
@@ -71,7 +79,11 @@ class SignupState:
         return bool(reserved)
 
     async def release_reminder_slot(self, platform: str, sender_id: str) -> None:
-        """Give a reserved invitation back, because it could not be queued.
+        """Free the sender's reminder slot, so their next message may get a reminder.
+
+        Used when a reserved reminder could not be queued, and when the sender
+        moved on to a new signup step (claimed a code, tapped "Yes, link"), so
+        the reminder for that step isn't held back by an older one.
 
         Args:
             platform: The sender's platform.
@@ -123,6 +135,41 @@ class SignupState:
             pipeline.zadd(key, {message_id: now.timestamp()}, nx=True)
             pipeline.expire(key, FAILED_CLAIMS_WINDOW)
             await pipeline.execute()
+
+    async def remember_reply_job(self, platform: str, sender_id: str, job_id: str) -> None:
+        """Note a signup reply about to be queued for a sender.
+
+        Args:
+            platform: The sender's platform.
+            sender_id: The sender's platform id.
+            job_id: The reply job's id.
+
+        Raises:
+            redis.exceptions.RedisError: If Redis cannot be reached.
+        """
+        key = _key(platform, sender_id, _REPLY_JOBS)
+        async with self._redis.pipeline(transaction=True) as pipeline:
+            pipeline.sadd(key, job_id)
+            pipeline.expire(key, REPLY_JOBS_WINDOW)
+            await pipeline.execute()
+
+    async def reply_jobs(self, platform: str, sender_id: str) -> list[str]:
+        """Return the ids of the signup replies queued for a sender.
+
+        Args:
+            platform: The sender's platform.
+            sender_id: The sender's platform id.
+
+        Returns:
+            The job ids, some of which may have run already.
+
+        Raises:
+            redis.exceptions.RedisError: If Redis cannot be reached.
+        """
+        members = await cast(
+            Awaitable[set[bytes]], self._redis.smembers(_key(platform, sender_id, _REPLY_JOBS))
+        )
+        return sorted(member.decode() for member in members)
 
     async def erase_sender(self, platform: str, sender_id: str) -> None:
         """Delete everything kept about one sender.

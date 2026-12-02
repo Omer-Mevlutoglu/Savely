@@ -870,7 +870,7 @@ async def test_an_answer_recorded_only_in_postgres_is_not_brought_back_after_a_d
         await chat.responder.respond(user_id, receipt, last_try=False)
     assert await count_messages(chat_stores, user_id) == 2
     eraser = UserDataEraser(chat_stores.sessions, chat_stores.outside_postgres())
-    assert await eraser.erase(user_id) == 0
+    assert (await eraser.erase(user_id)).saved_items == 0
     outage.clear()
     outcome = await chat.responder.respond(user_id, receipt, last_try=True)
 
@@ -976,7 +976,7 @@ async def test_an_answer_stored_late_is_not_brought_back_after_a_deletion(
     ):
         await chat.responder.respond(user_id, receipt, last_try=False)
     eraser = UserDataEraser(chat_stores.sessions, chat_stores.outside_postgres())
-    assert await eraser.erase(user_id) == 0
+    assert (await eraser.erase(user_id)).saved_items == 0
     outcome = await chat.responder.respond(user_id, receipt, last_try=True)
 
     assert outcome is ChatOutcome.NO_MESSAGE
@@ -1080,6 +1080,13 @@ def test_the_worker_reads_only_the_chat_queue_and_runs_chat_and_signup_jobs(
         CLEAN_UP_SIGNUP_JOB,
     ]
     assert worker.max_jobs == 7
+
+
+async def test_a_signup_replys_arguments_are_not_kept_as_a_result(settings: Settings) -> None:
+    worker = build_worker(settings, chat_settings(), cleanup_settings())
+
+    # The arguments hold the sender's platform id; arq stores them with a kept result.
+    assert worker.functions[SEND_SIGNUP_REPLY_JOB].keep_result_s == 0
 
 
 def test_the_signup_cleanup_runs_on_the_configured_interval(settings: Settings) -> None:

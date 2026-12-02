@@ -26,7 +26,8 @@ Stytch users that are due. It reads `SignupCleanupSettings` and
 
 **"Delete my data"** goes through one `UserDataEraser`, built here with every
 store outside Postgres: ingestion's Redis state and jobs, the pending deletion
-request, short-term memory, the signup gate's counters and the media store.
+request, short-term memory, the signup gate's counters and queued replies, and
+the media store.
 After the commit, it deletes the user's Stytch user through the signup cleanup.
 
 The job's arguments are ids, and its result is the outcome's name, so neither
@@ -61,7 +62,6 @@ from app.agent.replies.messenger import InstagramMessenger
 from app.agent.search.prompts import RETRIEVAL_PROMPTS
 from app.agent.search.retrieval import HybridRetriever
 from app.agent.tools import Toolbox
-from app.auth.base import AuthProvider
 from app.auth.stytch import StytchAuthProvider
 from app.config.agent import get_agent_settings
 from app.config.auth import AuthSettings, get_auth_settings
@@ -98,7 +98,7 @@ from app.pipeline.prompts import PIPELINE_PROMPTS
 from app.pipeline.vocabulary.corrections import ItemCorrection
 from app.pipeline.vocabulary.normalize import Normalizer, VocabularyRules
 from app.pipeline.worker import sweep_schedule
-from app.signup.cleanup import SignupCleanup
+from app.signup.cleanup import ProviderAccountDeletions, SignupCleanup
 from app.signup.delivery import SignupReplySender
 from app.signup.erasure import SignupDataEraser
 from app.signup.profiles import InstagramProfiles
@@ -219,7 +219,7 @@ async def clean_up_signup(ctx: JobContext) -> dict[str, int]:
 
 def build_signup_cleanup(
     sessions: async_sessionmaker[AsyncSession],
-    provider: AuthProvider,
+    deletions: ProviderAccountDeletions,
     auth_settings: AuthSettings,
     cleanup_settings: SignupCleanupSettings,
 ) -> SignupCleanup:
@@ -227,7 +227,7 @@ def build_signup_cleanup(
 
     Args:
         sessions: Opens a database session.
-        provider: The auth provider, whose accounts it deletes.
+        deletions: Deletes recorded accounts at the auth provider.
         auth_settings: For `WEB_SESSION_MINUTES`, how long an expired request is kept.
         cleanup_settings: The batch size and how long unlinked accounts are kept.
 
@@ -236,7 +236,7 @@ def build_signup_cleanup(
     """
     return SignupCleanup(
         sessions,
-        provider,
+        deletions,
         batch_size=cleanup_settings.signup_cleanup_batch_size,
         request_retention=timedelta(minutes=auth_settings.web_session_minutes),
         unlinked_account_ttl=timedelta(seconds=cleanup_settings.unlinked_web_account_ttl_seconds),
@@ -252,7 +252,7 @@ def build_toolbox(
     settings: Settings,
     pipeline_settings: PipelineSettings,
     chat_settings: ChatSettings,
-    signup_cleanup: SignupCleanup,
+    provider_accounts: ProviderAccountDeletions,
 ) -> Toolbox:
     """Build the response agent's tools, with an eraser that reaches every store.
 
@@ -264,7 +264,7 @@ def build_toolbox(
         settings: The app's settings, for ingestion's state lifetime.
         pipeline_settings: The vocabulary's rules and the media folder.
         chat_settings: Short-term memory's lifetime and length.
-        signup_cleanup: Deletes the user's Stytch user after "delete my data".
+        provider_accounts: Deletes the user's Stytch user after "delete my data".
 
     Returns:
         The toolbox.
@@ -291,10 +291,10 @@ def build_toolbox(
             ),
             deletion_requests,
             session_memory(redis, chat_settings),
-            SignupDataEraser(sessions, SignupState(redis)),
+            SignupDataEraser(sessions, SignupState(redis), ArqJobQueue(redis)),
             LocalMediaStore(Path(pipeline_settings.media_storage_dir)),
         ],
-        provider_accounts=signup_cleanup,
+        provider_accounts=provider_accounts,
     )
     return Toolbox(
         sessions=sessions,
@@ -357,13 +357,14 @@ async def start_worker(ctx: JobContext) -> None:
     models = build_model_clients(model_settings, model_http)
     redis: ArqRedis = ctx[_REDIS]
     auth_settings = get_auth_settings()
-    signup_cleanup = build_signup_cleanup(
+    provider_accounts = ProviderAccountDeletions(
         sessions,
         StytchAuthProvider(auth_http, get_auth_provider_settings()),
-        auth_settings,
-        get_signup_cleanup_settings(),
+        request_retention=timedelta(minutes=auth_settings.web_session_minutes),
     )
-    ctx[_SIGNUP_CLEANUP] = signup_cleanup
+    ctx[_SIGNUP_CLEANUP] = build_signup_cleanup(
+        sessions, provider_accounts, auth_settings, get_signup_cleanup_settings()
+    )
     toolbox = build_toolbox(
         sessions,
         redis,
@@ -372,7 +373,7 @@ async def start_worker(ctx: JobContext) -> None:
         settings=settings,
         pipeline_settings=get_pipeline_settings(),
         chat_settings=chat_settings,
-        signup_cleanup=signup_cleanup,
+        provider_accounts=provider_accounts,
     )
     # Instagram is the only platform with a messenger so far (ARCHITECTURE §3.1).
     messenger_settings = get_messenger_settings()
@@ -474,6 +475,8 @@ def build_worker(
                 send_signup_reply,
                 name=SEND_SIGNUP_REPLY_JOB,
                 max_tries=chat_settings.chat_max_tries,
+                # The job's arguments hold the sender's platform id; arq keeps them with a result.
+                keep_result=0,
             ),
         ],
         cron_jobs=[

@@ -19,7 +19,13 @@ from app.db.models import (
     User,
     WebIdentity,
 )
-from app.signup.cleanup import SignupCleanup
+from app.ingestion.jobs import (
+    SEND_SIGNUP_REPLY_JOB,
+    ArqJobQueue,
+    queue_of,
+    signup_reply_job_id,
+)
+from app.signup.cleanup import ProviderAccountDeletions
 from app.signup.erasure import SignupDataEraser
 from app.signup.state import SignupState
 from tests.signup.support import (
@@ -78,7 +84,9 @@ async def test_the_signup_eraser_clears_the_counters_of_each_of_the_users_accoun
     for sender in (sender_id, stranger_id):
         await state.record_failed_claim(PLATFORM, sender, "synthetic-mid", NOW)
 
-    await UserDataEraser(session_factory, [SignupDataEraser(session_factory, state)]).erase(user_id)
+    await UserDataEraser(
+        session_factory, [SignupDataEraser(session_factory, state, ArqJobQueue(ingestion_redis))]
+    ).erase(user_id)
 
     assert await state.failed_claims(PLATFORM, sender_id, NOW) == 0
     assert await state.failed_claims(PLATFORM, stranger_id, NOW) == 1
@@ -112,9 +120,38 @@ async def test_the_signup_eraser_clears_the_code_count_of_the_users_email(
         await add_web_identity(session, user_id, provider_user_id)
     await state.take_code_slot(provider_user_id, "synthetic-code-id", NOW, limit=1)
 
-    await UserDataEraser(session_factory, [SignupDataEraser(session_factory, state)]).erase(user_id)
+    await UserDataEraser(
+        session_factory, [SignupDataEraser(session_factory, state, ArqJobQueue(ingestion_redis))]
+    ).erase(user_id)
 
     assert await state.take_code_slot(provider_user_id, "synthetic-code-id-2", NOW, limit=1)
+
+
+async def test_the_signup_eraser_takes_the_users_queued_signup_replies_off_the_queue(
+    session_factory: async_sessionmaker[AsyncSession], ingestion_redis: ArqRedis
+) -> None:
+    state = SignupState(ingestion_redis)
+    job_queue = ArqJobQueue(ingestion_redis)
+    sender_id = new_sender()
+    stranger_id = new_sender()
+    async with session_factory.begin() as session:
+        user_id = await add_linked_account(session, sender_id)
+    for sender in (sender_id, stranger_id):
+        job_id = signup_reply_job_id(PLATFORM, f"synthetic-mid-{sender}")
+        await state.remember_reply_job(PLATFORM, sender, job_id)
+        await job_queue.enqueue(SEND_SIGNUP_REPLY_JOB, job_id, {"sender_id": sender})
+
+    await UserDataEraser(
+        session_factory, [SignupDataEraser(session_factory, state, job_queue)]
+    ).erase(user_id)
+
+    queued = set(await ingestion_redis.zrange(queue_of(SEND_SIGNUP_REPLY_JOB), 0, -1))
+    users_job = signup_reply_job_id(PLATFORM, f"synthetic-mid-{sender_id}")
+    strangers_job = signup_reply_job_id(PLATFORM, f"synthetic-mid-{stranger_id}")
+    await job_queue.discard([strangers_job])
+    assert users_job.encode() not in queued
+    assert strangers_job.encode() in queued
+    assert await state.reply_jobs(PLATFORM, sender_id) == []
 
 
 # --- The user's account at the auth provider ---------------------------------------
@@ -122,13 +159,9 @@ async def test_the_signup_eraser_clears_the_code_count_of_the_users_email(
 
 def signup_cleanup(
     session_factory: async_sessionmaker[AsyncSession], provider: FakeAuthProvider
-) -> SignupCleanup:
-    return SignupCleanup(
-        session_factory,
-        provider,
-        batch_size=10,
-        request_retention=timedelta(minutes=30),
-        unlinked_account_ttl=timedelta(days=7),
+) -> ProviderAccountDeletions:
+    return ProviderAccountDeletions(
+        session_factory, provider, request_retention=timedelta(minutes=30)
     )
 
 
@@ -161,8 +194,10 @@ async def test_delete_my_data_deletes_the_users_provider_account_after_the_commi
         session_factory, [NothingOutsidePostgres()], signup_cleanup(session_factory, provider)
     )
 
-    assert await eraser.erase(user_id) == 0
+    erasure = await eraser.erase(user_id)
 
+    assert erasure is not None
+    assert (erasure.saved_items, erasure.provider_deletion_pending) == (0, False)
     assert provider.deleted_users == [provider_user_id]
     assert await deletions_recorded(session_factory, provider_user_id) == []
 
@@ -176,8 +211,9 @@ async def test_a_provider_failure_still_deletes_the_data_and_keeps_only_the_acco
         session_factory, [NothingOutsidePostgres()], signup_cleanup(session_factory, provider)
     )
 
-    assert await eraser.erase(user_id) == 0
+    erasure = await eraser.erase(user_id)
 
+    assert erasure is not None and erasure.provider_deletion_pending
     async with session_factory() as session:
         assert await session.get(User, user_id) is None
     (row,) = await deletions_recorded(session_factory, provider_user_id)

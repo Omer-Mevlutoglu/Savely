@@ -19,10 +19,18 @@ from enum import StrEnum
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.auth.base import AuthProvider, EmailCodeSent, SignedIn, VerifiedSession
+from app.auth.base import (
+    AuthProvider,
+    AuthProviderError,
+    EmailCodeSent,
+    SessionInvalidError,
+    SignedIn,
+    VerifiedSession,
+)
 from app.config.auth import AuthSettings
 from app.db.models import PairingStatus
 from app.ingestion.jobs import SEND_SIGNUP_REPLY_JOB, JobQueue, signup_reply_job_id
+from app.signup.cleanup import ErasureState, ProviderAccountDeletions
 from app.signup.codes import (
     browser_session_digest,
     format_pairing_code,
@@ -109,6 +117,10 @@ def _utc_now() -> datetime:
     return datetime.now(UTC)
 
 
+class AccountDeletionPendingError(AuthProviderError):
+    """The account was erased by "delete my data", and the provider hasn't deleted it yet."""
+
+
 class SignupWebsite:
     """Signs browsers in, hands out pairing codes and takes the website's confirmation."""
 
@@ -118,6 +130,7 @@ class SignupWebsite:
         state: SignupState,
         job_queue: JobQueue,
         provider: AuthProvider,
+        deletions: ProviderAccountDeletions,
         settings: AuthSettings,
         clock: Clock = _utc_now,
     ) -> None:
@@ -128,6 +141,8 @@ class SignupWebsite:
             state: Counts the codes handed out per email, in Redis.
             job_queue: Where the bot's "linked" message is queued.
             provider: Sends email codes and verifies sessions.
+            deletions: Finishes a "delete my data" that is still waiting on
+                the provider, before the website uses that account again.
             settings: Code length, lifetimes and limits.
             clock: Returns the current time in UTC; tests pass a fixed one.
         """
@@ -135,6 +150,7 @@ class SignupWebsite:
         self._state = state
         self._job_queue = job_queue
         self._provider = provider
+        self._deletions = deletions
         self._settings = settings
         self._clock = clock
 
@@ -144,13 +160,26 @@ class SignupWebsite:
         Args:
             email: The address the user typed.
 
+        If the email's account was erased by "delete my data" and is still
+        waiting to be deleted at the provider, it is deleted first, so the
+        code signs in to a new account.
+
         Returns:
             What is needed to check the code.
 
         Raises:
+            AccountDeletionPendingError: If the erased account could not be
+                deleted at the provider yet.
             app.auth.base.AuthProviderError: If the provider refused or failed.
         """
-        return await self._provider.send_email_code(email)
+        sent = await self._provider.send_email_code(email)
+        erasure = await self._deletions.finish_erasure(sent.provider_user_id)
+        if erasure is ErasureState.PENDING:
+            raise AccountDeletionPendingError
+        if erasure is ErasureState.DELETED_NOW:
+            # The first code belongs to the account just deleted; this one creates a new account.
+            return await self._provider.send_email_code(email)
+        return sent
 
     async def sign_in(self, method_id: str, code: str) -> SignedIn:
         """Check the emailed code and open a session for `WEB_SESSION_MINUTES`.
@@ -176,14 +205,25 @@ class SignupWebsite:
         Args:
             session_token: The token from the cookie.
 
+        A session of an account erased by "delete my data" is never accepted.
+
         Returns:
             The session.
 
         Raises:
-            app.auth.base.AuthProviderError: If it is not valid, or the
-                provider failed.
+            AccountDeletionPendingError: If the account was erased and could
+                not be deleted at the provider yet.
+            app.auth.base.SessionInvalidError: If it is not valid, or its
+                account was erased.
+            app.auth.base.AuthProviderError: If the provider failed.
         """
-        return await self._provider.verify_session(session_token)
+        verified = await self._provider.verify_session(session_token)
+        erasure = await self._deletions.finish_erasure(verified.provider_user_id)
+        if erasure is ErasureState.PENDING:
+            raise AccountDeletionPendingError
+        if erasure is ErasureState.DELETED_NOW:
+            raise SessionInvalidError
+        return verified
 
     async def sign_out(self, session_token: str) -> None:
         """End the browser's session.
@@ -306,9 +346,11 @@ class SignupWebsite:
         return answer
 
     async def _tell_sender_linked(self, request_id: uuid.UUID, sender: LinkedSender) -> None:
+        job_id = signup_reply_job_id(sender.platform, f"linked-{request_id}")
+        await self._state.remember_reply_job(sender.platform, sender.sender_id, job_id)
         await self._job_queue.enqueue(
             SEND_SIGNUP_REPLY_JOB,
-            signup_reply_job_id(sender.platform, f"linked-{request_id}"),
+            job_id,
             {
                 "platform": sender.platform,
                 "sender_id": sender.sender_id,

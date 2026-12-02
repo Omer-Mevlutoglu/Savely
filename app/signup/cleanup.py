@@ -14,16 +14,21 @@ The chat worker runs `SignupCleanup.sweep` as an arq cron every
    Only accounts that reached the pairing code step are known this way;
    accounts that only verified an email stay at the provider.
 2. **Due provider accounts are deleted at the provider** (Stytch), and then
-   their `provider_account_deletion` row. They come from "delete my data"
-   (due at once) and from step 1. An account is kept, and its row dropped,
-   when it is linked by then: the person came back with the same email and
-   finished signup. An account that still has a pairing request is postponed
-   until that request is cleaned up, so a signup in progress is never broken.
+   their `provider_account_deletion` row (`ProviderAccountDeletions`).
+   - An `erased` account ("delete my data") is always deleted: its row stays
+     until the provider confirmed the deletion. The website refuses to use such
+     an account meanwhile, so it can't be linked again; if a race linked it
+     anyway, that web identity goes with the account it points to.
+   - A `never_linked` account is kept, and its row dropped, when it is linked
+     by then (the person came back with the same email and finished signup),
+     and waits while it still has a pairing request, so a signup in progress
+     is never broken.
    If the provider fails, the row stays with one more failed attempt, and the
    run stops deleting until the next one, so an outage isn't hammered.
 
 "Delete my data" uses step 2 for one user's accounts right after its commit
-(`delete_accounts_now`), so the provider account usually goes at once.
+(`ProviderAccountDeletions.delete_accounts_now`), so the provider account
+usually goes at once, and the bot says when it didn't.
 
 Nothing here logs an account id, an email or a code: only counts.
 """
@@ -32,7 +37,7 @@ import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from enum import Enum
+from enum import Enum, StrEnum
 
 from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert
@@ -41,7 +46,12 @@ from sqlalchemy.sql.dml import Insert
 
 from app.auth.base import AuthProvider, AuthProviderError
 from app.db.deletion import ProviderAccount
-from app.db.models import PairingRequest, ProviderAccountDeletion, ProviderDeletionReason
+from app.db.models import (
+    PairingRequest,
+    ProviderAccountDeletion,
+    ProviderDeletionReason,
+    WebIdentity,
+)
 from app.signup.linking import email_is_linked
 
 logger = logging.getLogger(__name__)
@@ -60,7 +70,7 @@ class CleanupReport:
     Attributes:
         requests_removed: Pairing requests deleted.
         accounts_deleted: Provider accounts deleted at the provider.
-        accounts_kept: Accounts not deleted because they are linked by now.
+        accounts_kept: Never-linked accounts not deleted because they are linked by now.
         accounts_postponed: Accounts left for later because a signup is in progress.
         accounts_failed: Accounts the provider failed to delete; retried later.
     """
@@ -81,13 +91,195 @@ class CleanupReport:
             "accounts_failed": self.accounts_failed,
         }
 
+    def count(self, outcome: "Deletion") -> None:
+        """Add one account's outcome to the counts.
 
-class _Deletion(Enum):
-    DELETED = "deleted"
-    KEPT = "kept"
-    POSTPONED = "postponed"
-    FAILED = "failed"
-    GONE = "gone"  # Another run handled the row first.
+        Args:
+            outcome: What happened to the account.
+        """
+        if outcome is Deletion.DELETED:
+            self.accounts_deleted += 1
+        elif outcome is Deletion.KEPT:
+            self.accounts_kept += 1
+        elif outcome is Deletion.POSTPONED:
+            self.accounts_postponed += 1
+        elif outcome is Deletion.FAILED:
+            self.accounts_failed += 1
+
+
+class Deletion(Enum):
+    """What happened to one account recorded for deletion."""
+
+    DELETED = "deleted"  # Deleted at the provider; the row is gone.
+    KEPT = "kept"  # A never-linked account that is linked now; the row is gone.
+    POSTPONED = "postponed"  # A signup with it is in progress; tried again later.
+    FAILED = "failed"  # The provider failed; the row stays for a retry.
+    BUSY = "busy"  # Another run holds the row, or it is already gone.
+
+
+class ErasureState(StrEnum):
+    """Whether a provider account still waits for its "delete my data" deletion."""
+
+    NONE = "none"  # Nothing waits for it.
+    DELETED_NOW = "deleted_now"  # It waited and was deleted at the provider just now.
+    PENDING = "pending"  # It still waits: the provider failed, or a run is on it.
+
+
+class ProviderAccountDeletions:
+    """Deletes accounts recorded in `provider_account_deletion` at the provider, one at a time."""
+
+    def __init__(
+        self,
+        sessions: async_sessionmaker[AsyncSession],
+        provider: AuthProvider,
+        *,
+        request_retention: timedelta,
+        clock: Clock = _utc_now,
+    ) -> None:
+        """Create the deleter.
+
+        Args:
+            sessions: Opens a database session.
+            provider: The auth provider, whose accounts are deleted.
+            request_retention: How long a pairing request is kept after it
+                expired (`WEB_SESSION_MINUTES`), for a never-linked account
+                that has to wait for its requests.
+            clock: Returns the current time in UTC; tests pass a fixed one.
+        """
+        self._sessions = sessions
+        self._provider = provider
+        self._request_retention = request_retention
+        self._clock = clock
+
+    @property
+    def provider_name(self) -> str:
+        """The name of the provider whose accounts this deletes."""
+        return self._provider.name
+
+    async def delete_accounts_now(self, accounts: Sequence[ProviderAccount]) -> bool:
+        """Delete recorded accounts at the provider now; what fails is retried later.
+
+        Args:
+            accounts: Accounts with a committed `provider_account_deletion` row.
+
+        Returns:
+            Whether the provider confirmed every deletion; `False` when one
+            still waits for the signup cleanup.
+
+        Raises:
+            sqlalchemy.exc.SQLAlchemyError: If the database cannot be reached.
+        """
+        report = CleanupReport()
+        await self.delete_accounts(accounts, report)
+        logger.info("provider_accounts_deleted", extra=report.as_log())
+        return report.accounts_deleted == len(accounts)
+
+    async def finish_erasure(self, provider_user_id: str) -> ErasureState:
+        """Make sure an account the website is about to use isn't waiting for "delete my data".
+
+        If it waits, its deletion is tried now.
+
+        Args:
+            provider_user_id: The provider's id of the account.
+
+        Returns:
+            Whether a deletion waited, and whether it is done now.
+
+        Raises:
+            sqlalchemy.exc.SQLAlchemyError: If the database cannot be reached.
+        """
+        account = ProviderAccount(self._provider.name, provider_user_id)
+        async with self._sessions() as session:
+            waiting = await session.execute(
+                select(ProviderAccountDeletion.reason).where(
+                    ProviderAccountDeletion.provider == account.provider,
+                    ProviderAccountDeletion.provider_user_id == account.provider_user_id,
+                )
+            )
+            reason = waiting.scalar_one_or_none()
+        if reason != ProviderDeletionReason.ERASED:
+            return ErasureState.NONE
+        outcome = await self.delete_account(account)
+        return ErasureState.DELETED_NOW if outcome is Deletion.DELETED else ErasureState.PENDING
+
+    async def delete_accounts(
+        self, accounts: Sequence[ProviderAccount], report: CleanupReport
+    ) -> None:
+        """Delete accounts in order, and stop at the first provider failure.
+
+        Args:
+            accounts: Accounts with a `provider_account_deletion` row.
+            report: Counts what happened.
+
+        Raises:
+            sqlalchemy.exc.SQLAlchemyError: If the database cannot be reached.
+        """
+        for account in accounts:
+            outcome = await self.delete_account(account)
+            report.count(outcome)
+            if outcome is Deletion.FAILED:
+                return
+
+    async def delete_account(self, account: ProviderAccount) -> Deletion:
+        """Delete one recorded account at the provider, then its row.
+
+        Args:
+            account: An account with a `provider_account_deletion` row.
+
+        Returns:
+            What happened.
+
+        Raises:
+            sqlalchemy.exc.SQLAlchemyError: If the database cannot be reached.
+        """
+        async with self._sessions.begin() as session:
+            # The row stays locked during the provider's call, so two runs never
+            # delete the same account, and it is dropped only once that succeeded.
+            locked = await session.execute(
+                select(ProviderAccountDeletion)
+                .where(
+                    ProviderAccountDeletion.provider == account.provider,
+                    ProviderAccountDeletion.provider_user_id == account.provider_user_id,
+                )
+                .with_for_update(skip_locked=True)
+            )
+            row = locked.scalar_one_or_none()
+            if row is None:
+                return Deletion.BUSY
+            if row.reason == ProviderDeletionReason.NEVER_LINKED:
+                waiting = await self._never_linked_must_wait(session, row)
+                if waiting is not None:
+                    return waiting
+            try:
+                await self._provider.delete_user(account.provider_user_id)
+            except AuthProviderError as error:
+                row.failed_attempts += 1
+                logger.warning(
+                    "provider_account_deletion_failed", extra={"error": type(error).__name__}
+                )
+                return Deletion.FAILED
+            await session.delete(row)
+            # Only a race links an account that waits for "delete my data"; the
+            # identity would point at an account that no longer exists.
+            await session.execute(
+                delete(WebIdentity).where(
+                    WebIdentity.provider == account.provider,
+                    WebIdentity.provider_user_id == account.provider_user_id,
+                )
+            )
+            return Deletion.DELETED
+
+    async def _never_linked_must_wait(
+        self, session: AsyncSession, row: ProviderAccountDeletion
+    ) -> Deletion | None:
+        if await email_is_linked(session, row.provider, row.provider_user_id):
+            await session.delete(row)
+            return Deletion.KEPT
+        latest_expiry = await _latest_request_expiry(session, row.provider_user_id)
+        if latest_expiry is not None:
+            row.delete_after = max(row.delete_after, latest_expiry + self._request_retention)
+            return Deletion.POSTPONED
+        return None
 
 
 class SignupCleanup:
@@ -96,7 +288,7 @@ class SignupCleanup:
     def __init__(
         self,
         sessions: async_sessionmaker[AsyncSession],
-        provider: AuthProvider,
+        deletions: ProviderAccountDeletions,
         *,
         batch_size: int,
         request_retention: timedelta,
@@ -107,7 +299,7 @@ class SignupCleanup:
 
         Args:
             sessions: Opens a database session.
-            provider: The auth provider, whose accounts are deleted.
+            deletions: Deletes recorded accounts at the provider.
             batch_size: `SIGNUP_CLEANUP_BATCH_SIZE`.
             request_retention: How long a pairing request is kept after it
                 expired: `WEB_SESSION_MINUTES`.
@@ -115,7 +307,8 @@ class SignupCleanup:
             clock: Returns the current time in UTC; tests pass a fixed one.
         """
         self._sessions = sessions
-        self._provider = provider
+        self._deletions = deletions
+        self._provider_name = deletions.provider_name
         self._batch_size = batch_size
         self._request_retention = request_retention
         self._unlinked_account_ttl = unlinked_account_ttl
@@ -136,29 +329,16 @@ class SignupCleanup:
             due = await session.execute(
                 select(ProviderAccountDeletion.provider, ProviderAccountDeletion.provider_user_id)
                 .where(
-                    ProviderAccountDeletion.provider == self._provider.name,
+                    ProviderAccountDeletion.provider == self._provider_name,
                     ProviderAccountDeletion.delete_after <= now,
                 )
                 .order_by(ProviderAccountDeletion.delete_after)
                 .limit(self._batch_size)
             )
             accounts = [ProviderAccount(*row) for row in due.all()]
-        await self._delete_accounts(accounts, now, report)
+        await self._deletions.delete_accounts(accounts, report)
         logger.info("signup_cleanup_finished", extra=report.as_log())
         return report
-
-    async def delete_accounts_now(self, accounts: Sequence[ProviderAccount]) -> None:
-        """Delete recorded accounts at the provider now; what fails is retried later.
-
-        Args:
-            accounts: Accounts with a committed `provider_account_deletion` row.
-
-        Raises:
-            sqlalchemy.exc.SQLAlchemyError: If the database cannot be reached.
-        """
-        report = CleanupReport()
-        await self._delete_accounts(accounts, self._clock(), report)
-        logger.info("provider_accounts_deleted", extra=report.as_log())
 
     async def _remove_old_requests(self, now: datetime) -> int:
         async with self._sessions.begin() as session:
@@ -177,7 +357,7 @@ class SignupCleanup:
                 known = latest_request.get(provider_user_id, created_at)
                 latest_request[provider_user_id] = max(known, created_at)
             for provider_user_id, created_at in latest_request.items():
-                if not await email_is_linked(session, self._provider.name, provider_user_id):
+                if not await email_is_linked(session, self._provider_name, provider_user_id):
                     delete_after = created_at + self._unlinked_account_ttl
                     await session.execute(self._record_never_linked(provider_user_id, delete_after))
             removed = [request_id for request_id, _, _ in rows]
@@ -186,7 +366,7 @@ class SignupCleanup:
 
     def _record_never_linked(self, provider_user_id: str, delete_after: datetime) -> Insert:
         statement = insert(ProviderAccountDeletion).values(
-            provider=self._provider.name,
+            provider=self._provider_name,
             provider_user_id=provider_user_id,
             reason=ProviderDeletionReason.NEVER_LINKED.value,
             delete_after=delete_after,
@@ -204,54 +384,6 @@ class SignupCleanup:
             },
             where=ProviderAccountDeletion.reason == ProviderDeletionReason.NEVER_LINKED.value,
         )
-
-    async def _delete_accounts(
-        self, accounts: Sequence[ProviderAccount], now: datetime, report: CleanupReport
-    ) -> None:
-        for account in accounts:
-            outcome = await self._delete_account(account, now)
-            if outcome is _Deletion.DELETED:
-                report.accounts_deleted += 1
-            elif outcome is _Deletion.KEPT:
-                report.accounts_kept += 1
-            elif outcome is _Deletion.POSTPONED:
-                report.accounts_postponed += 1
-            elif outcome is _Deletion.FAILED:
-                report.accounts_failed += 1
-                return
-
-    async def _delete_account(self, account: ProviderAccount, now: datetime) -> _Deletion:
-        async with self._sessions.begin() as session:
-            # The row stays locked during the provider's call, so two runs never
-            # delete the same account, and it is dropped only once that succeeded.
-            locked = await session.execute(
-                select(ProviderAccountDeletion)
-                .where(
-                    ProviderAccountDeletion.provider == account.provider,
-                    ProviderAccountDeletion.provider_user_id == account.provider_user_id,
-                )
-                .with_for_update(skip_locked=True)
-            )
-            row = locked.scalar_one_or_none()
-            if row is None:
-                return _Deletion.GONE
-            if await email_is_linked(session, account.provider, account.provider_user_id):
-                await session.delete(row)
-                return _Deletion.KEPT
-            latest_expiry = await _latest_request_expiry(session, account.provider_user_id)
-            if latest_expiry is not None:
-                row.delete_after = max(row.delete_after, latest_expiry + self._request_retention)
-                return _Deletion.POSTPONED
-            try:
-                await self._provider.delete_user(account.provider_user_id)
-            except AuthProviderError as error:
-                row.failed_attempts += 1
-                logger.warning(
-                    "provider_account_deletion_failed", extra={"error": type(error).__name__}
-                )
-                return _Deletion.FAILED
-            await session.delete(row)
-            return _Deletion.DELETED
 
 
 async def _latest_request_expiry(session: AsyncSession, provider_user_id: str) -> datetime | None:

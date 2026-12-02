@@ -12,7 +12,10 @@ It reads each message in this order:
 3. **Anything else** passes on to ingestion when the sender is linked (has a
    platform account), or the gate is off (`SIGNUP_GATE_ENABLED=false`). An
    unlinked sender gets a reminder, at most once per
-   `SIGNUP_REMINDER_INTERVAL_SECONDS`, and nothing they sent is kept. The
+   `SIGNUP_REMINDER_INTERVAL_SECONDS` (at most once per
+   `PAIRING_CODE_TTL_SECONDS` while they hold a claim, which expires sooner),
+   and nothing they sent is kept. Claiming a code and tapping "Yes, link" free
+   the reminder slot, so the next reminder is for the new step. The
    reminder names the step they are stuck on: a sender who claimed a code but
    didn't tap yet gets the Instagram confirmation again; one who tapped "Yes,
    link" is told to finish on the website; anyone else, including someone who
@@ -140,11 +143,33 @@ class SignupGate:
         async with self._session_factory() as session:
             if await is_linked(session, message.platform, message.sender_id):
                 return GateDecision.PASS
+        await self.turn_away(message)
+        return GateDecision.HANDLED
+
+    @property
+    def requires_signup(self) -> bool:
+        """Whether only a finished signup may create a sender's account (`SIGNUP_GATE_ENABLED`)."""
+        return self._settings.signup_gate_enabled
+
+    async def turn_away(self, message: SenderMessage) -> None:
+        """Keep nothing of an unlinked sender's message and remind them of signup.
+
+        The reminder names the step they are on, at most once per reminder
+        interval. The webhook also calls this when a sender's account was
+        deleted after `admit` let the message through.
+
+        Args:
+            message: The message, as the adapter read it.
+
+        Raises:
+            sqlalchemy.exc.SQLAlchemyError: If the database cannot be reached.
+            redis.exceptions.RedisError: If Redis cannot be reached.
+        """
+        async with self._session_factory() as session:
             claim = await find_pending_claim(
                 session, message.platform, message.sender_id, self._clock()
             )
         await self._remind(message, claim)
-        return GateDecision.HANDLED
 
     def _read_code(self, text: str) -> str | None:
         return read_link_message(text, self._settings.pairing_code_length)
@@ -162,6 +187,8 @@ class SignupGate:
                 )
         logger.info("signup_confirmation_answered", extra={"outcome": outcome.value})
         await self._queue_reply(message, _REPLY_TO_ANSWER[outcome])
+        if outcome is AnswerOutcome.CONFIRMED:
+            await self._state.release_reminder_slot(platform, sender_id)
 
     async def _claim(self, message: SenderMessage, code: str) -> None:
         now = self._clock()
@@ -180,9 +207,14 @@ class SignupGate:
             )
         logger.info("signup_code_claimed", extra={"outcome": claim.outcome.value})
         await self._queue_reply(message, _REPLY_TO_CLAIM[claim.outcome], claim.request_id)
+        if claim.outcome is ClaimOutcome.CLAIMED:
+            await self._state.release_reminder_slot(message.platform, message.sender_id)
 
     async def _remind(self, message: SenderMessage, claim: PendingClaim | None) -> None:
         interval = timedelta(seconds=self._settings.signup_reminder_interval_seconds)
+        if claim is not None:
+            # A claim expires after the code's lifetime; its reminder mustn't outlast it.
+            interval = min(interval, timedelta(seconds=self._settings.pairing_code_ttl_seconds))
         if not await self._state.take_reminder_slot(message.platform, message.sender_id, interval):
             logger.info("signup_invitation_skipped", extra={"reason": "sent_recently"})
             return
@@ -198,9 +230,11 @@ class SignupGate:
     async def _queue_reply(
         self, message: SenderMessage, reply: SignupReply, request_id: uuid.UUID | None = None
     ) -> None:
+        job_id = signup_reply_job_id(message.platform, message.message_id)
+        await self._state.remember_reply_job(message.platform, message.sender_id, job_id)
         await self._job_queue.enqueue(
             SEND_SIGNUP_REPLY_JOB,
-            signup_reply_job_id(message.platform, message.message_id),
+            job_id,
             {
                 "platform": message.platform,
                 "sender_id": message.sender_id,

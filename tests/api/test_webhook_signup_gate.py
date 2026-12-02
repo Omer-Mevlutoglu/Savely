@@ -33,7 +33,12 @@ from app.signup.erasure import SignupDataEraser
 from app.signup.gate import GateDecision, SignupGate
 from app.signup.replies import SignupAnswer, SignupReply, signup_payload
 from app.signup.state import SignupState
-from tests.conftest import TEST_PAIRING_MAX_FAILED_CLAIMS_PER_HOUR, make_auth_settings
+from tests.conftest import (
+    TEST_PAIRING_CODE_TTL_SECONDS,
+    TEST_PAIRING_MAX_FAILED_CLAIMS_PER_HOUR,
+    TEST_SIGNUP_REMINDER_INTERVAL_SECONDS,
+    make_auth_settings,
+)
 from tests.db_factories import count_rows
 from tests.signup.support import (
     NOW,
@@ -581,10 +586,117 @@ async def test_a_sender_who_deleted_their_data_is_invited_to_sign_up_again(
             PlatformAccount.platform_user_id == sender_id
         )
         user_id = (await session.execute(statement)).scalar_one()
-    await UserDataEraser(session_factory, [SignupDataEraser(session_factory, signup_state)]).erase(
-        user_id
-    )
+    await UserDataEraser(
+        session_factory, [SignupDataEraser(session_factory, signup_state, job_queue)]
+    ).erase(user_id)
 
     await deliver(client, text_webhook(sender_id, "are my saves still there?"))
 
+    assert replies_sent(job_queue) == [SignupReply.INVITE]
+
+
+async def test_a_reminder_after_a_claim_is_not_muted_by_the_first_invitation(
+    webhooks_with_gate: WebhookClientFactory,
+    session_factory: async_sessionmaker[AsyncSession],
+    job_queue: RecordingJobQueue,
+) -> None:
+    client = webhooks_with_gate(True)
+    sender_id = new_sender()
+    await deliver(client, text_webhook(sender_id, "hi"))
+    await claimed_request(client, session_factory, sender_id)
+
+    await deliver(client, text_webhook(sender_id, "did it work?"))
+
+    assert replies_sent(job_queue) == [
+        SignupReply.INVITE,
+        SignupReply.CONFIRM_LINK,
+        SignupReply.CONFIRM_LINK,
+    ]
+
+
+async def test_finish_on_the_website_is_not_muted_by_an_earlier_reminder(
+    webhooks_with_gate: WebhookClientFactory,
+    session_factory: async_sessionmaker[AsyncSession],
+    job_queue: RecordingJobQueue,
+) -> None:
+    client = webhooks_with_gate(True)
+    sender_id = new_sender()
+    request_id = await claimed_request(client, session_factory, sender_id)
+    await deliver(client, text_webhook(sender_id, "what now?"))
+    payload = signup_payload(SignupAnswer.YES, request_id)
+    await deliver(client, text_webhook(sender_id, "Yes, link", payload=payload))
+
+    await deliver(client, text_webhook(sender_id, "and now?"))
+
+    assert replies_sent(job_queue)[-2:] == [
+        SignupReply.CONFIRMED_ON_INSTAGRAM,
+        SignupReply.FINISH_ON_WEBSITE,
+    ]
+
+
+async def test_a_reminder_about_a_claim_waits_no_longer_than_the_code_lives(
+    webhooks_with_gate: WebhookClientFactory,
+    session_factory: async_sessionmaker[AsyncSession],
+    ingestion_redis: ArqRedis,
+) -> None:
+    client = webhooks_with_gate(True)
+    sender_id = new_sender()
+    await claimed_request(client, session_factory, sender_id)
+
+    await deliver(client, text_webhook(sender_id, "hello?"))
+
+    ttl = await ingestion_redis.ttl(f"savely:signup:{PLATFORM}:{sender_id}:reminder")
+    assert 0 < ttl <= TEST_PAIRING_CODE_TTL_SECONDS < TEST_SIGNUP_REMINDER_INTERVAL_SECONDS
+
+
+# --- "Delete my data" while a message is on its way ------------------------------
+
+
+class EraseAfterAdmitting(SignupGate):
+    """Deletes the sender's user right after the gate lets their message through."""
+
+    def __init__(self, eraser: UserDataEraser, user_id: uuid.UUID, gate: SignupGate) -> None:
+        self.__dict__.update(gate.__dict__)
+        self._eraser = eraser
+        self._user_id = user_id
+
+    async def admit(self, message: SenderMessage) -> GateDecision:
+        decision = await super().admit(message)
+        await self._eraser.erase(self._user_id)
+        return decision
+
+
+async def test_a_message_arriving_during_delete_my_data_does_not_create_a_new_account(
+    settings: Settings,
+    session_factory: async_sessionmaker[AsyncSession],
+    job_queue: RecordingJobQueue,
+    ingestion_state: RedisIngestionState,
+    signup_state: SignupState,
+) -> None:
+    sender_id = new_sender()
+    async with session_factory.begin() as session:
+        user_id = await add_linked_account(session, sender_id)
+    eraser = UserDataEraser(
+        session_factory, [SignupDataEraser(session_factory, signup_state, job_queue)]
+    )
+    gate = EraseAfterAdmitting(
+        eraser, user_id, build_gate(session_factory, signup_state, job_queue, enabled=True)
+    )
+    ingestion = IngestionService(
+        session_factory,
+        job_queue,
+        ingestion_state,
+        timedelta(seconds=settings.collection_hint_window_seconds),
+    )
+    app = FastAPI()
+    app.include_router(create_instagram_webhook_router(settings, ingestion, gate))
+    users_before = await user_rows(session_factory)
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        await deliver(client, text_webhook(sender_id, "what did I save?"))
+
+    assert await user_rows(session_factory) == users_before - 1
+    assert not job_queue.named(ANSWER_CHAT_MESSAGE_JOB)
     assert replies_sent(job_queue) == [SignupReply.INVITE]

@@ -118,13 +118,31 @@ class ProviderAccount:
 class ProviderAccountDeleter(Protocol):
     """Deletes accounts at the auth provider whose deletion is recorded and committed."""
 
-    async def delete_accounts_now(self, accounts: Sequence[ProviderAccount]) -> None:
+    async def delete_accounts_now(self, accounts: Sequence[ProviderAccount]) -> bool:
         """Try to delete the accounts now; what fails stays recorded for a later retry.
 
         Args:
             accounts: Accounts with a committed `provider_account_deletion` row.
+
+        Returns:
+            Whether the provider confirmed every deletion.
         """
         ...
+
+
+@dataclass(frozen=True)
+class Erasure:
+    """What "delete my data" did.
+
+    Attributes:
+        saved_items: How many saved items were deleted.
+        provider_deletion_pending: The user's account at the auth provider is
+            not deleted there yet; the signup cleanup retries it. Their data
+            in Savely is gone either way.
+    """
+
+    saved_items: int
+    provider_deletion_pending: bool = False
 
 
 class UserDataOutsidePostgres(Protocol):
@@ -289,7 +307,7 @@ class UserDataEraser:
         *,
         deadline: datetime | None = None,
         now: Callable[[], datetime] = _utc_now,
-    ) -> int | None:
+    ) -> Erasure | None:
         """Erase one user and everything they left anywhere.
 
         Args:
@@ -300,7 +318,9 @@ class UserDataEraser:
             now: The clock for the deadline.
 
         Returns:
-            How many saved items were deleted; `None` if there is no such user.
+            How many saved items were deleted, and whether the user's auth
+            provider account still waits to be deleted there; `None` if there
+            is no such user.
 
         Raises:
             ErasureDeadlinePassedError: If the deadline passed while waiting for
@@ -322,20 +342,23 @@ class UserDataEraser:
             return None
         # Counts only: the user is gone, and nothing about them is logged.
         logger.info("user_data_deleted", extra={"saved_items": deleted_items})
-        await self._delete_provider_accounts(provider_accounts)
-        return deleted_items
+        all_deleted = await self._delete_provider_accounts(provider_accounts)
+        return Erasure(saved_items=deleted_items, provider_deletion_pending=not all_deleted)
 
-    async def _delete_provider_accounts(self, accounts: Sequence[ProviderAccount]) -> None:
-        if self._provider_accounts is None or not accounts:
-            return
+    async def _delete_provider_accounts(self, accounts: Sequence[ProviderAccount]) -> bool:
+        if not accounts:
+            return True
+        if self._provider_accounts is None:
+            return False
         try:
-            await self._provider_accounts.delete_accounts_now(accounts)
+            return await self._provider_accounts.delete_accounts_now(accounts)
         except SQLAlchemyError as error:
             # The user's data is gone and the deletions are recorded, so the
-            # signup cleanup finishes them; the user's request did succeed.
+            # signup cleanup finishes them; the user is told it is still running.
             logger.warning(
                 "provider_account_deletion_deferred", extra={"error": type(error).__name__}
             )
+            return False
 
     async def erase_user(self, user_id: uuid.UUID, saved_item_ids: Sequence[uuid.UUID]) -> None:
         """Erase the user from every store outside Postgres, in order.

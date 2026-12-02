@@ -23,6 +23,7 @@ from tests.signup.support import (
     MASKED_EMAIL,
     NOW,
     PLATFORM,
+    add_linked_account,
     add_pairing_request,
     new_code,
 )
@@ -196,3 +197,48 @@ async def test_a_reply_after_the_window_closed_is_reported_as_skipped(
     )
 
     assert outcome is DeliveryOutcome.OUTSIDE_REPLY_WINDOW
+
+
+@pytest.mark.parametrize(
+    "reply", [SignupReply.INVITE, SignupReply.INVITE_AFTER_SHARE, SignupReply.FINISH_ON_WEBSITE]
+)
+async def test_an_invitation_is_not_sent_to_a_sender_linked_since_it_was_queued(
+    session_factory: async_sessionmaker[AsyncSession], reply: SignupReply
+) -> None:
+    messenger = RecordingMessenger()
+    async with session_factory.begin() as session:
+        await add_linked_account(session, SENDER_ID)
+
+    outcome = await sender_with(session_factory, messenger).send(
+        PLATFORM, SENDER_ID, reply, None, LAST_MESSAGE_AT
+    )
+
+    assert outcome is DeliveryOutcome.NO_LONGER_FITS
+    assert messenger.sent == []
+
+
+async def test_linked_is_not_sent_to_a_sender_whose_account_was_deleted_since(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    messenger = RecordingMessenger()
+
+    outcome = await sender_with(session_factory, messenger).send(
+        PLATFORM, SENDER_ID, SignupReply.LINKED, None, LAST_MESSAGE_AT
+    )
+
+    assert outcome is DeliveryOutcome.NO_LONGER_FITS
+    assert messenger.sent == []
+
+
+async def test_linked_is_sent_to_a_linked_sender(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    messenger = RecordingMessenger()
+    async with session_factory.begin() as session:
+        await add_linked_account(session, SENDER_ID)
+
+    outcome = await sender_with(session_factory, messenger).send(
+        PLATFORM, SENDER_ID, SignupReply.LINKED, None, LAST_MESSAGE_AT
+    )
+
+    assert outcome is DeliveryOutcome.SENT

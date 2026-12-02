@@ -8,6 +8,11 @@ website asks the user to try again (decision record 0021, point 9).
 
 A message that cannot be sent is logged and not retried: Meta may have
 received it, and a retry could send it twice.
+
+Whether the sender is linked is checked again just before sending, since it
+may have changed while the reply waited in the queue: "Your account is
+linked" goes only to a linked sender, and the signup invitations only to an
+unlinked one. "Delete my data" in between must not be followed by either.
 """
 
 import logging
@@ -23,7 +28,7 @@ from app.adapters.base import Platform
 from app.agent.replies.messenger import MessengerError, OutgoingMessage, SendResult, SendStatus
 from app.signup.profiles import ProfileLookupError
 from app.signup.replies import SignupReplies, SignupReply
-from app.signup.repository import find_masked_email, record_claimed_handle
+from app.signup.repository import find_masked_email, is_linked, record_claimed_handle
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +39,13 @@ class DeliveryOutcome(StrEnum):
     SENT = "sent"
     OUTSIDE_REPLY_WINDOW = "outside_reply_window"
     NOT_SENT = "not_sent"
+    NO_LONGER_FITS = "no_longer_fits"
+
+
+_ONLY_FOR_LINKED = frozenset({SignupReply.LINKED})
+_ONLY_FOR_UNLINKED = frozenset(
+    {SignupReply.INVITE, SignupReply.INVITE_AFTER_SHARE, SignupReply.FINISH_ON_WEBSITE}
+)
 
 
 class Messenger(Protocol):
@@ -124,12 +136,16 @@ class SignupReplySender:
             last_message_at: When the sender sent the message being answered.
 
         Returns:
-            Whether it was sent.
+            Whether it was sent, or `NO_LONGER_FITS` when the sender was
+            linked or unlinked since it was queued.
 
         Raises:
             ValueError: If `CONFIRM_LINK` comes without a request.
             sqlalchemy.exc.SQLAlchemyError: If the database cannot be reached.
         """
+        if not await self._still_fits(platform, sender_id, reply):
+            logger.info("signup_reply_skipped", extra={"reply": reply.value})
+            return DeliveryOutcome.NO_LONGER_FITS
         if reply is SignupReply.CONFIRM_LINK:
             if request_id is None:
                 raise ValueError("the link confirmation needs a request id")
@@ -147,6 +163,13 @@ class SignupReplySender:
         if result.status is SendStatus.OUTSIDE_REPLY_WINDOW:
             return DeliveryOutcome.OUTSIDE_REPLY_WINDOW
         return DeliveryOutcome.SENT
+
+    async def _still_fits(self, platform: Platform, sender_id: str, reply: SignupReply) -> bool:
+        if reply not in _ONLY_FOR_LINKED | _ONLY_FOR_UNLINKED:
+            return True
+        async with self._session_factory() as session:
+            linked = await is_linked(session, platform, sender_id)
+        return linked if reply in _ONLY_FOR_LINKED else not linked
 
     async def _confirmation(
         self, platform: Platform, sender_id: str, request_id: uuid.UUID

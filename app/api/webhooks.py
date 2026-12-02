@@ -16,6 +16,7 @@ work runs in the jobs. A message the gate handles never reaches ingestion.
 
 import hmac
 import logging
+import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Header, HTTPException, Query, Request, Response, status
@@ -107,18 +108,36 @@ def create_instagram_webhook_router(
             logger.warning("instagram_webhook_payload_rejected", extra={"reason": str(error)})
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "Invalid payload") from error
         for message in messages:
-            if gate is not None:
-                decision = await gate.admit(instagram.to_sender_message(message))
-                if decision is GateDecision.HANDLED:
-                    continue
-            await _ingest(ingestion, message)
+            user_id = await _user_of(ingestion, gate, message)
+            if user_id is not None:
+                await _ingest(ingestion, message, user_id)
         return Response(status_code=status.HTTP_200_OK)
 
     return router
 
 
-async def _ingest(ingestion: IngestionService, message: instagram.InstagramMessage) -> None:
-    user_id = await ingestion.resolve_user(instagram.PLATFORM, message.sender_id)
+async def _user_of(
+    ingestion: IngestionService, gate: SignupGate | None, message: instagram.InstagramMessage
+) -> uuid.UUID | None:
+    """Return the user a message is ingested for; `None` when the gate keeps it from ingestion."""
+    if gate is None:
+        return await ingestion.resolve_user(instagram.PLATFORM, message.sender_id)
+    sender_message = instagram.to_sender_message(message)
+    if await gate.admit(sender_message) is GateDecision.HANDLED:
+        return None
+    if not gate.requires_signup:
+        return await ingestion.resolve_user(instagram.PLATFORM, message.sender_id)
+    # The gate saw an account, but "delete my data" may have removed it since:
+    # only a finished signup may create one again.
+    user_id = await ingestion.find_user(instagram.PLATFORM, message.sender_id)
+    if user_id is None:
+        await gate.turn_away(sender_message)
+    return user_id
+
+
+async def _ingest(
+    ingestion: IngestionService, message: instagram.InstagramMessage, user_id: uuid.UUID
+) -> None:
     if isinstance(message, instagram.InstagramShare):
         await ingestion.ingest_capture(instagram.to_capture_event(message, user_id))
     else:

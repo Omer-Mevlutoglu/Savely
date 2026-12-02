@@ -26,10 +26,19 @@ from app.api.webhooks import create_instagram_webhook_router
 from app.auth.base import AuthProviderError, RateLimitedError
 from app.auth.fakes import FAKE_EMAIL_CODE, FakeAuthProvider
 from app.config.base import Settings
-from app.db.models import PairingRequest, PlatformAccount, SavedItem, User, WebIdentity
+from app.db.models import (
+    PairingRequest,
+    PlatformAccount,
+    ProviderAccountDeletion,
+    ProviderDeletionReason,
+    SavedItem,
+    User,
+    WebIdentity,
+)
 from app.ingestion.jobs import ANSWER_CHAT_MESSAGE_JOB, SEND_SIGNUP_REPLY_JOB
 from app.ingestion.service import IngestionService
 from app.ingestion.session_state import RedisIngestionState
+from app.signup.cleanup import ProviderAccountDeletions
 from app.signup.gate import SignupGate
 from app.signup.replies import SignupAnswer, SignupReply, signup_payload
 from app.signup.repository import record_claimed_handle
@@ -38,7 +47,13 @@ from app.signup.website import SignupWebsite
 from app.web.signup import CSRF_COOKIE, SESSION_COOKIE, create_signup_router
 from tests.conftest import TEST_PAIRING_MAX_CODES_PER_HOUR, make_auth_settings
 from tests.db_factories import reel_saved_by
-from tests.signup.support import PLATFORM, add_linked_account, add_web_identity, new_sender
+from tests.signup.support import (
+    NOW,
+    PLATFORM,
+    add_linked_account,
+    add_web_identity,
+    new_sender,
+)
 from tests.webhooks import TEXT_QUESTION, RecordingJobQueue, body_of, fixture_json, signed_headers
 
 BASE_URL = "https://testserver"
@@ -148,7 +163,12 @@ async def signup(
         timedelta(seconds=settings.collection_hint_window_seconds),
     )
     gate = SignupGate(session_factory, state, job_queue, auth_settings, provider.name)
-    website = SignupWebsite(session_factory, state, job_queue, provider, auth_settings)
+    deletions = ProviderAccountDeletions(
+        session_factory,
+        provider,
+        request_retention=timedelta(minutes=auth_settings.web_session_minutes),
+    )
+    website = SignupWebsite(session_factory, state, job_queue, provider, deletions, auth_settings)
     app = FastAPI()
     app.include_router(create_instagram_webhook_router(settings, ingestion, gate))
     app.include_router(create_signup_router(website, auth_settings))
@@ -455,6 +475,58 @@ async def test_a_provider_failure_shows_an_error_page(
 
     assert response.status_code == status_code
     assert "Start again" in response.text
+
+
+async def erasure_waits_at_the_provider(signup: Signup, email: str) -> str:
+    provider_user_id = (await signup.provider.send_email_code(email)).provider_user_id
+    async with signup.session_factory.begin() as session:
+        session.add(
+            ProviderAccountDeletion(
+                provider=signup.provider.name,
+                provider_user_id=provider_user_id,
+                reason=ProviderDeletionReason.ERASED,
+                delete_after=NOW,
+            )
+        )
+    return provider_user_id
+
+
+async def test_an_email_whose_deletion_waits_signs_up_with_a_new_account(signup: Signup) -> None:
+    email = new_email()
+    erased = await erasure_waits_at_the_provider(signup, email)
+    browser = signup.browser()
+
+    await sign_in(browser, email)
+
+    assert signup.provider.deleted_users == [erased]
+    assert (await signup.provider.send_email_code(email)).provider_user_id != erased
+
+
+async def test_an_email_whose_deletion_still_fails_is_asked_to_come_back_later(
+    signup: Signup,
+) -> None:
+    email = new_email()
+    await erasure_waits_at_the_provider(signup, email)
+    signup.provider.fail_next["delete_user"] = AuthProviderError("synthetic outage")
+    browser = signup.browser()
+    await browser.open("/signup")
+
+    response = await browser.submit("/signup/email", email=email)
+
+    assert response.status_code == 503
+    assert "still removing your earlier Savely sign-in" in response.text
+
+
+async def test_a_session_of_an_erased_account_is_not_accepted(signup: Signup) -> None:
+    email = new_email()
+    browser = signup.browser()
+    await sign_in(browser, email)
+    erased = await erasure_waits_at_the_provider(signup, email)
+
+    page = await browser.open("/signup/pair")
+
+    assert page.status_code == 303 and page.headers["location"] == "/signup"
+    assert signup.provider.deleted_users == [erased]
 
 
 async def test_a_form_that_is_too_large_is_refused_unread(signup: Signup) -> None:
