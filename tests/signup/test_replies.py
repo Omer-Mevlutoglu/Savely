@@ -27,6 +27,7 @@ REPLIES_WITH_THE_LINK = (
     SignupReply.CODE_NOT_WORKING,
     SignupReply.CODE_USED,
     SignupReply.NOT_OPEN,
+    SignupReply.FINISH_ON_WEBSITE,
 )
 
 
@@ -71,6 +72,12 @@ def test_every_fixed_reply_is_a_plain_message(replies: SignupReplies, reply: Sig
 
     assert message.text.strip()
     assert message.quick_replies == ()
+
+
+def test_the_invitation_also_speaks_to_someone_who_deleted_their_data(
+    replies: SignupReplies,
+) -> None:
+    assert "deleted your data" in replies.fixed(SignupReply.INVITE).text
 
 
 def test_code_lifetime_is_shown_in_whole_minutes_rounded_up() -> None:

@@ -2,18 +2,30 @@
 
 import uuid
 from collections.abc import Sequence
+from datetime import timedelta
 
 from arq.connections import ArqRedis
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.auth.base import AuthProviderError
+from app.auth.fakes import FakeAuthProvider
 from app.db.deletion import UserDataEraser, delete_user_data
-from app.db.models import PairingRequest, PairingStatus, WebIdentity
+from app.db.models import (
+    PairingRequest,
+    PairingStatus,
+    ProviderAccountDeletion,
+    ProviderDeletionReason,
+    User,
+    WebIdentity,
+)
+from app.signup.cleanup import SignupCleanup
 from app.signup.erasure import SignupDataEraser
 from app.signup.state import SignupState
 from tests.signup.support import (
     NOW,
     PLATFORM,
+    PROVIDER,
     add_linked_account,
     add_pairing_request,
     add_web_identity,
@@ -103,3 +115,118 @@ async def test_the_signup_eraser_clears_the_code_count_of_the_users_email(
     await UserDataEraser(session_factory, [SignupDataEraser(session_factory, state)]).erase(user_id)
 
     assert await state.take_code_slot(provider_user_id, "synthetic-code-id-2", NOW, limit=1)
+
+
+# --- The user's account at the auth provider ---------------------------------------
+
+
+def signup_cleanup(
+    session_factory: async_sessionmaker[AsyncSession], provider: FakeAuthProvider
+) -> SignupCleanup:
+    return SignupCleanup(
+        session_factory,
+        provider,
+        batch_size=10,
+        request_retention=timedelta(minutes=30),
+        unlinked_account_ttl=timedelta(days=7),
+    )
+
+
+async def linked_user_with_email(
+    session_factory: async_sessionmaker[AsyncSession], provider: FakeAuthProvider
+) -> tuple[uuid.UUID, str]:
+    provider_user_id = new_provider_user_id()
+    async with session_factory.begin() as session:
+        user_id = await add_linked_account(session, new_sender())
+        await add_web_identity(session, user_id, provider_user_id, provider=provider.name)
+    return user_id, provider_user_id
+
+
+async def deletions_recorded(
+    session_factory: async_sessionmaker[AsyncSession], provider_user_id: str
+) -> list[ProviderAccountDeletion]:
+    async with session_factory() as session:
+        statement = select(ProviderAccountDeletion).where(
+            ProviderAccountDeletion.provider_user_id == provider_user_id
+        )
+        return list((await session.execute(statement)).scalars())
+
+
+async def test_delete_my_data_deletes_the_users_provider_account_after_the_commit(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    provider = FakeAuthProvider()
+    user_id, provider_user_id = await linked_user_with_email(session_factory, provider)
+    eraser = UserDataEraser(
+        session_factory, [NothingOutsidePostgres()], signup_cleanup(session_factory, provider)
+    )
+
+    assert await eraser.erase(user_id) == 0
+
+    assert provider.deleted_users == [provider_user_id]
+    assert await deletions_recorded(session_factory, provider_user_id) == []
+
+
+async def test_a_provider_failure_still_deletes_the_data_and_keeps_only_the_account_id(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    provider = FakeAuthProvider(fail_next={"delete_user": AuthProviderError("synthetic outage")})
+    user_id, provider_user_id = await linked_user_with_email(session_factory, provider)
+    eraser = UserDataEraser(
+        session_factory, [NothingOutsidePostgres()], signup_cleanup(session_factory, provider)
+    )
+
+    assert await eraser.erase(user_id) == 0
+
+    async with session_factory() as session:
+        assert await session.get(User, user_id) is None
+    (row,) = await deletions_recorded(session_factory, provider_user_id)
+    assert (row.provider, row.reason, row.failed_attempts) == (
+        provider.name,
+        ProviderDeletionReason.ERASED,
+        1,
+    )
+
+
+async def test_delete_my_data_makes_a_pending_unlinked_deletion_due_now(
+    db_session: AsyncSession,
+) -> None:
+    provider_user_id = new_provider_user_id()
+    user_id = await add_linked_account(db_session, new_sender())
+    await add_web_identity(db_session, user_id, provider_user_id)
+    db_session.add(
+        ProviderAccountDeletion(
+            provider=PROVIDER,
+            provider_user_id=provider_user_id,
+            reason=ProviderDeletionReason.NEVER_LINKED,
+            delete_after=NOW + timedelta(days=7),
+        )
+    )
+    await db_session.flush()
+
+    await delete_user_data(db_session, user_id, NothingOutsidePostgres())
+
+    statement = select(ProviderAccountDeletion).where(
+        ProviderAccountDeletion.provider_user_id == provider_user_id
+    )
+    row = (await db_session.execute(statement)).scalar_one()
+    await db_session.refresh(row)
+    assert row.reason == ProviderDeletionReason.ERASED
+    assert row.delete_after < NOW + timedelta(days=7)
+
+
+async def test_a_user_without_an_email_leaves_nothing_to_delete_at_the_provider(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    provider = FakeAuthProvider()
+    async with session_factory.begin() as session:
+        user_id = await add_linked_account(session, new_sender())
+    eraser = UserDataEraser(
+        session_factory, [NothingOutsidePostgres()], signup_cleanup(session_factory, provider)
+    )
+
+    await eraser.erase(user_id)
+
+    assert provider.deleted_users == []
+    async with session_factory() as session:
+        assert (await session.execute(select(ProviderAccountDeletion))).first() is None

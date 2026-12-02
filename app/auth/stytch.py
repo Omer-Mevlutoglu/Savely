@@ -1,12 +1,13 @@
 """The Stytch client: email one-time codes and sessions over Stytch's REST API.
 
-It calls four endpoints of Stytch's consumer API with HTTP Basic auth
+It calls five endpoints of Stytch's consumer API with HTTP Basic auth
 (`project id : secret`):
 
 - `POST /v1/otps/email/login_or_create` emails a code;
 - `POST /v1/otps/authenticate` checks it and opens a session;
 - `POST /v1/sessions/authenticate` checks a session, without extending it;
-- `POST /v1/sessions/revoke` ends one.
+- `POST /v1/sessions/revoke` ends one;
+- `DELETE /v1/users/{user_id}` deletes a user, with their sessions.
 
 Stytch reports a failure as JSON with an `error_type`, e.g. `otp_code_not_found`,
 which is mapped to the errors in `app.auth.base`. No email, code or token is
@@ -15,6 +16,7 @@ logged or put into an error message.
 
 import logging
 from typing import Final
+from urllib.parse import quote
 
 import httpx
 from pydantic import BaseModel, ValidationError
@@ -38,10 +40,12 @@ _SEND_EMAIL_CODE_PATH: Final = "/v1/otps/email/login_or_create"
 _AUTHENTICATE_CODE_PATH: Final = "/v1/otps/authenticate"
 _AUTHENTICATE_SESSION_PATH: Final = "/v1/sessions/authenticate"
 _REVOKE_SESSION_PATH: Final = "/v1/sessions/revoke"
+_USERS_PATH: Final = "/v1/users/"
 _HTTP_TOO_MANY_REQUESTS: Final = 429
 _INVALID_EMAIL_ERRORS: Final = frozenset({"invalid_email", "invalid_email_sandbox"})
 _INVALID_CODE_ERRORS: Final = frozenset({"otp_code_not_found", "unable_to_auth_otp_code"})
 _INVALID_SESSION_ERRORS: Final = frozenset({"session_not_found"})
+_UNKNOWN_USER_ERRORS: Final = frozenset({"user_not_found"})
 
 
 class _ErrorBody(BaseModel):
@@ -179,9 +183,33 @@ class StytchAuthProvider:
             return
         self._raise_for_error(response, _INVALID_SESSION_ERRORS, SessionInvalidError)
 
+    async def delete_user(self, provider_user_id: str) -> None:
+        """Delete a Stytch user, which also revokes their sessions.
+
+        A user Stytch doesn't know (already deleted) counts as deleted.
+
+        Args:
+            provider_user_id: The Stytch user's id.
+
+        Raises:
+            RateLimitedError: If Stytch refused because of too many requests.
+            AuthProviderError: If Stytch failed or could not be reached.
+        """
+        path = _USERS_PATH + quote(provider_user_id, safe="")
+        response = await self._send("DELETE", path, body=None)
+        if _error_type(response) in _UNKNOWN_USER_ERRORS:
+            return
+        self._raise_for_error(response, frozenset(), AuthProviderError)
+
     async def _post(self, path: str, body: dict[str, str | int]) -> httpx.Response:
+        return await self._send("POST", path, body)
+
+    async def _send(
+        self, method: str, path: str, body: dict[str, str | int] | None
+    ) -> httpx.Response:
         try:
-            return await self._http_client.post(
+            return await self._http_client.request(
+                method,
                 f"{self._base_url}{path}",
                 json=body,
                 auth=self._auth,

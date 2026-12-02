@@ -387,17 +387,20 @@ All configuration comes from environment variables. Locally they live in `.env`,
 | `WEB_SESSION_MINUTES` | API, chat worker | How long the website's sign-in lasts, 5 to 527040; `30` in `.env.example` |
 | `SIGNUP_STATUS_REFRESH_SECONDS` | API, chat worker | How often a website page that waits for Instagram reloads itself; `5` in `.env.example` |
 | `INSTAGRAM_BOT_USERNAME` | API, chat worker | The bot's Instagram username without "@", for the website's "Open Instagram chat" link (`https://ig.me/m/<username>`) |
-| `AUTH_PROVIDER_API_URL` | API | Stytch's API: `https://test.stytch.com` (Test environment) or `https://api.stytch.com` (Live) |
-| `AUTH_PROVIDER_PROJECT_ID` | API | The Stytch project's id, from the same environment as the URL |
-| `AUTH_PROVIDER_SECRET` | API | The Stytch project's secret for that environment. **Secret** |
-| `AUTH_PROVIDER_TIMEOUT_SECONDS` | API | Time limit of one request to Stytch; `10` in `.env.example` |
-| `EMAIL_CODE_MINUTES` | API | How long an emailed sign-in code works, 1 to 10 (Stytch's limits); `10` in `.env.example` |
+| `AUTH_PROVIDER_API_URL` | API, chat worker | Stytch's API: `https://test.stytch.com` (Test environment) or `https://api.stytch.com` (Live) |
+| `AUTH_PROVIDER_PROJECT_ID` | API, chat worker | The Stytch project's id, from the same environment as the URL |
+| `AUTH_PROVIDER_SECRET` | API, chat worker | The Stytch project's secret for that environment. **Secret** |
+| `AUTH_PROVIDER_TIMEOUT_SECONDS` | API, chat worker | Time limit of one request to Stytch; `10` in `.env.example` |
+| `EMAIL_CODE_MINUTES` | API, chat worker | How long an emailed sign-in code works, 1 to 10 (Stytch's limits); `10` in `.env.example` |
+| `SIGNUP_CLEANUP_INTERVAL_SECONDS` | Chat worker | How often the [signup cleanup](#signup-cleanup) runs; a divisor of a minute, or whole minutes that divide an hour. `300` in `.env.example` |
+| `SIGNUP_CLEANUP_BATCH_SIZE` | Chat worker | The most pairing requests, and the most Stytch users, one cleanup run handles; `100` in `.env.example` |
+| `UNLINKED_WEB_ACCOUNT_TTL_SECONDS` | Chat worker | How long a Stytch user that got a pairing code but never linked is kept, counted from its last request; `604800` (7 days) in `.env.example` |
 | `TEST_DATABASE_ADMIN_URL` | Tests only | Postgres server for the database tests (see [Database tests](#database-tests)). Not read by the API |
 | `TEST_REDIS_URL` | Tests only | Redis server for the Redis tests (see [Redis tests](#redis-tests)). Not read by the API |
 | `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | Docker Compose | Credentials and database name for the `db` container |
 | `API_PORT`, `POSTGRES_PORT`, `REDIS_PORT` | Docker Compose | Ports published on `127.0.0.1` |
 
-The API settings are defined in [`app/config/`](../app/config/): `Settings` for the API (`base.py`), `AuthSettings` for the signup gate and website (`auth.py`), `AuthProviderSettings` for the Stytch client (`auth_provider.py`, read only by the API) and `MessengerSettings` for DM replies (`messenger.py`), which is only read when the bot sends a DM, so `/health` and the migrations don't need the token. None of them has a default, so the API refuses to start when one is missing or invalid. The error names the variable but never prints its value, because a URL can contain a password. The secrets are also hidden when the settings are printed. Under Docker Compose, `DATABASE_URL` and `REDIS_URL` are built in `docker-compose.yml` from the `POSTGRES_*` values, so the two in `.env` are only used by `make run`.
+The API settings are defined in [`app/config/`](../app/config/): `Settings` for the API (`base.py`), `AuthSettings` for the signup gate and website (`auth.py`), `AuthProviderSettings` for the Stytch client (`auth_provider.py`, read by the API and the chat worker), `SignupCleanupSettings` for the signup cleanup (`signup_cleanup.py`, read only by the chat worker) and `MessengerSettings` for DM replies (`messenger.py`), which is only read when the bot sends a DM, so `/health` and the migrations don't need the token. None of them has a default, so the API refuses to start when one is missing or invalid. The error names the variable but never prints its value, because a URL can contain a password. The secrets are also hidden when the settings are printed. Under Docker Compose, `DATABASE_URL` and `REDIS_URL` are built in `docker-compose.yml` from the `POSTGRES_*` values, so the two in `.env` are only used by `make run`.
 
 ## DM replies
 
@@ -442,13 +445,31 @@ Every Instagram message goes through the signup gate ([`app/signup/gate.py`](../
 | `LINK <code>` (any case; spaces and dashes ignored) | Claims the open request with that code | The confirmation with the masked email and two buttons, or "didn't work", "already used", "too many wrong codes", or "already linked" when the sender's account already has an email |
 | Anything else, from a sender with a `platform_account` | Passes on to ingestion, as before | — |
 | Anything else, from any sender, with `SIGNUP_GATE_ENABLED=false` | Passes on to ingestion, as before | — |
-| Anything else, from a sender without an account, with the gate on | Nothing is stored | The signup link, at most once per `SIGNUP_REMINDER_INTERVAL_SECONDS`; for a share, "send this post again after signup" |
+| Anything else, from a sender without an account, with the gate on | Nothing is stored | A reminder, at most once per `SIGNUP_REMINDER_INTERVAL_SECONDS`, for the step the sender is on: the confirmation again if they claimed a code but didn't tap; "go back to the website and confirm there" if they tapped "Yes, link"; otherwise the signup link (it also tells someone who deleted their data to sign up again), or for a share "send this post again after signup" |
 
 - **Codes and taps are always handled by the gate**, even with the gate off and from linked users, so they never reach chat routing, `conversation_msg` or the logs.
 - **Wrong codes.** A sender may send `PAIRING_MAX_FAILED_CLAIMS_PER_HOUR` codes that match no request in an hour. After that, every code gets "too many wrong codes" without being looked up, until the hour has passed. A repeated webhook counts once.
 - **Replies** are fixed English text ([`app/signup/replies.py`](../app/signup/replies.py)), sent by the chat worker's `send_signup_reply` job within Instagram's 24-hour window. One job per message id, so a webhook delivered twice gets one reply. Before the confirmation, the job looks up the sender's username (`GET <graph api>/<IGSID>?fields=username`, Meta's User Profile API) and keeps it on the request for the website; if that fails, the confirmation is still sent and the username stays empty, and the website asks the user to send the code again.
 - **Redis** holds two keys per sender, `savely:signup:<platform>:<sender id>:reminder|failed_claims`, and one per verified email, `savely:signup:web:<provider user id>:codes`. All expire by themselves; "delete my data" deletes them for each of the user's accounts and their email.
 - **Logs** (`signup_code_claimed`, `signup_code_refused`, `signup_code_issued`, `signup_confirmation_answered`, `signup_confirmed_on_web`, `signup_cancelled_on_web`, `signup_signed_in`, `signup_invitation_queued`, `signup_invitation_skipped`, `signup_reply_not_sent`, `signup_handle_lookup_failed`, `signup_provider_failed`, `auth_provider_request_failed`) hold outcomes only, never a code, a token, a sender id, a username, an email or a message.
+
+## Signup cleanup
+
+The chat worker runs the signup cleanup ([`app/signup/cleanup.py`](../app/signup/cleanup.py), decision record [0021](decisions/0021-signup-and-instagram-linking.md) point 10) as an arq cron every `SIGNUP_CLEANUP_INTERVAL_SECONDS`. Each run:
+
+1. Deletes up to `SIGNUP_CLEANUP_BATCH_SIZE` pairing requests that expired more than `WEB_SESSION_MINUTES` ago, whatever their status. When a deleted request's Stytch user never linked, it is recorded in `provider_account_deletion`, due `UNLINKED_WEB_ACCOUNT_TTL_SECONDS` after its latest request was opened.
+2. Deletes up to `SIGNUP_CLEANUP_BATCH_SIZE` due Stytch users (`DELETE /v1/users/{user_id}`, which also ends their sessions), then their rows. A user that linked in the meantime is kept. One that still has a pairing request waits until the request is cleaned up. If Stytch fails, the row stays with `failed_attempts` raised by one, and the run stops deleting until the next one.
+
+"Delete my data" records the user's Stytch user in the same table, due at once, and the chat worker tries to delete it at Stytch right after the commit; the cleanup retries it if Stytch was down. The user's data in Savely is gone either way.
+
+Only Stytch users that reached the pairing code step are known to Savely. A Stytch user that verified an email and stopped there stays in the Stytch project; remove those in the Stytch dashboard if needed.
+
+The cleanup logs `signup_cleanup_finished` and `provider_accounts_deleted` with counts only, and `provider_account_deletion_failed` with the error's class name; never an id or an email. To see what waits:
+
+```sql
+SELECT reason, count(*), min(delete_after), max(failed_attempts)
+FROM provider_account_deletion GROUP BY reason;
+```
 
 ## Signup website
 
@@ -943,9 +964,9 @@ The chat worker answers the texts users write to the bot (decision records [0015
 python -m app.agent.worker
 ```
 
-Under Compose, the `chat_worker` service runs the same command. Like the indexing worker it reads `.env` whole, and it shares the media volume, because "delete my data" from a DM also erases stored media. It reads `Settings`, `ModelSettings`, `PipelineSettings`, `RetrievalSettings`, `AgentSettings`, `MessengerSettings`, `ChatSettings` and `AuthSettings`.
+Under Compose, the `chat_worker` service runs the same command. Like the indexing worker it reads `.env` whole, and it shares the media volume, because "delete my data" from a DM also erases stored media. It reads `Settings`, `ModelSettings`, `PipelineSettings`, `RetrievalSettings`, `AgentSettings`, `MessengerSettings`, `ChatSettings`, `AuthSettings`, `AuthProviderSettings` and `SignupCleanupSettings`.
 
-It also runs the signup gate's `send_signup_reply` jobs, from the same queue (see [Signup gate](#signup-gate)).
+It also runs the signup gate's `send_signup_reply` jobs, from the same queue (see [Signup gate](#signup-gate)), and the [signup cleanup](#signup-cleanup) as a cron.
 
 For each text ([`app/agent/chat.py`](../app/agent/chat.py)):
 
@@ -1045,6 +1066,7 @@ app/
     delivery.py       # the send_signup_reply job's work
     profiles.py       # the sender's username, from Meta's User Profile API
     erasure.py        # erases signup's Redis keys for "delete my data"
+    cleanup.py        # the signup cleanup: old pairing requests, Stytch users to delete
   ingestion/
     service.py        # stores captures, routes texts, queues jobs
     repository.py     # users on first contact, saved items, collection hints

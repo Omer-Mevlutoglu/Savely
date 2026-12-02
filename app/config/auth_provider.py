@@ -16,8 +16,9 @@ MAX_EMAIL_CODE_MINUTES: Final = 10
 class AuthProviderSettings(BaseSettings):
     """Configuration of the Stytch client, which sends email codes and checks sessions.
 
-    It is separate from `AuthSettings` because only the API calls Stytch; the
-    chat worker needs no Stytch secret. Values come from environment variables
+    It is separate from `AuthSettings` because only the API and the chat
+    worker call Stytch: the chat worker deletes Stytch users for "delete my
+    data" and the signup cleanup. Values come from environment variables
     with `.env` as a fallback, no field has a default, and a validation error
     names the field but never repeats its value.
 

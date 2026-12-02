@@ -26,8 +26,8 @@ from app.api.webhooks import create_instagram_webhook_router
 from app.auth.base import AuthProviderError, RateLimitedError
 from app.auth.fakes import FAKE_EMAIL_CODE, FakeAuthProvider
 from app.config.base import Settings
-from app.db.models import PairingRequest, PlatformAccount, WebIdentity
-from app.ingestion.jobs import SEND_SIGNUP_REPLY_JOB
+from app.db.models import PairingRequest, PlatformAccount, SavedItem, User, WebIdentity
+from app.ingestion.jobs import ANSWER_CHAT_MESSAGE_JOB, SEND_SIGNUP_REPLY_JOB
 from app.ingestion.service import IngestionService
 from app.ingestion.session_state import RedisIngestionState
 from app.signup.gate import SignupGate
@@ -37,6 +37,7 @@ from app.signup.state import SignupState
 from app.signup.website import SignupWebsite
 from app.web.signup import CSRF_COOKIE, SESSION_COOKIE, create_signup_router
 from tests.conftest import TEST_PAIRING_MAX_CODES_PER_HOUR, make_auth_settings
+from tests.db_factories import reel_saved_by
 from tests.signup.support import PLATFORM, add_linked_account, add_web_identity, new_sender
 from tests.webhooks import TEXT_QUESTION, RecordingJobQueue, body_of, fixture_json, signed_headers
 
@@ -270,6 +271,37 @@ async def test_a_linked_sender_now_passes_the_gate(signup: Signup) -> None:
     await signup.instagram_message(sender_id, "which cafés did I save?")
 
     assert len(signup.replies()) == replies_before
+
+
+async def test_an_existing_user_links_an_email_and_keeps_their_account_and_saves(
+    signup: Signup,
+) -> None:
+    sender_id = new_sender()
+    async with signup.session_factory.begin() as session:
+        user_id = await add_linked_account(session, sender_id)
+        item = reel_saved_by(await session.get_one(User, user_id))
+        session.add(item)
+    await signup.instagram_message(sender_id, "which cafés did I save?")
+    assert signup.replies() == []
+    browser = signup.browser()
+    await sign_in(browser, new_email())
+
+    request_id = await claimed_request_id(signup, browser, sender_id)
+    await browser.open("/signup/pair")
+    await browser.submit("/signup/confirm", request_id=str(request_id))
+    await signup.instagram_message(
+        sender_id, "Yes, link", payload=signup_payload(SignupAnswer.YES, request_id)
+    )
+    await signup.instagram_message(sender_id, "and which restaurants?")
+
+    identity = await linked_identity(signup, sender_id)
+    assert identity is not None and identity.user_id == user_id
+    async with signup.session_factory() as session:
+        assert await session.get(SavedItem, item.id) is not None
+        accounts = select(PlatformAccount).where(PlatformAccount.platform_user_id == sender_id)
+        assert len((await session.execute(accounts)).all()) == 1
+    assert signup.replies() == [SignupReply.CONFIRM_LINK, SignupReply.LINKED]
+    assert len(signup.job_queue.named(ANSWER_CHAT_MESSAGE_JOB)) == 2
 
 
 # --- What the website refuses ---------------------------------------------------

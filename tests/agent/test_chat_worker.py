@@ -34,9 +34,15 @@ from app.agent.tools import (
     SEARCH_ITEMS_TOOL,
     SET_PROFILE_TOOL,
 )
-from app.agent.worker import ChatWorkerResources, answer_chat_message, build_worker
+from app.agent.worker import (
+    CLEAN_UP_SIGNUP_JOB,
+    ChatWorkerResources,
+    answer_chat_message,
+    build_worker,
+)
 from app.config.base import Settings
 from app.config.chat import ChatSettings
+from app.config.signup_cleanup import SignupCleanupSettings
 from app.db.deletion import UserDataEraser
 from app.ingestion.jobs import (
     ANSWER_CHAT_MESSAGE_JOB,
@@ -98,6 +104,15 @@ def chat_settings(**overrides: object) -> ChatSettings:
     return ChatSettings(_env_file=None, **{**values, **overrides})  # type: ignore[arg-type]
 
 
+def cleanup_settings(**overrides: object) -> SignupCleanupSettings:
+    values: dict[str, object] = {
+        "signup_cleanup_interval_seconds": 300,
+        "signup_cleanup_batch_size": 100,
+        "unlinked_web_account_ttl_seconds": 604800,
+    }
+    return SignupCleanupSettings(_env_file=None, **{**values, **overrides})  # type: ignore[arg-type]
+
+
 async def no_close() -> None:
     return None
 
@@ -127,7 +142,12 @@ async def test_a_text_dm_goes_through_the_worker_to_an_answer_sent_by_the_agent(
         )
 
     worker = build_worker(
-        settings, chat_settings(), on_startup=inject, redis_pool=ingestion_redis, burst=True
+        settings,
+        chat_settings(),
+        cleanup_settings(),
+        on_startup=inject,
+        redis_pool=ingestion_redis,
+        burst=True,
     )
     try:
         # The worker borrows the fixture's Redis client, which the fixture closes.
@@ -1051,8 +1071,23 @@ async def test_a_retry_waits_longer_with_each_try(job_try: int) -> None:
 def test_the_worker_reads_only_the_chat_queue_and_runs_chat_and_signup_jobs(
     settings: Settings,
 ) -> None:
-    worker = build_worker(settings, chat_settings(chat_concurrency=7))
+    worker = build_worker(settings, chat_settings(chat_concurrency=7), cleanup_settings())
 
     assert worker.queue_name == CHAT_QUEUE
-    assert list(worker.functions) == [ANSWER_CHAT_MESSAGE_JOB, SEND_SIGNUP_REPLY_JOB]
+    assert list(worker.functions) == [
+        ANSWER_CHAT_MESSAGE_JOB,
+        SEND_SIGNUP_REPLY_JOB,
+        CLEAN_UP_SIGNUP_JOB,
+    ]
     assert worker.max_jobs == 7
+
+
+def test_the_signup_cleanup_runs_on_the_configured_interval(settings: Settings) -> None:
+    worker = build_worker(
+        settings, chat_settings(), cleanup_settings(signup_cleanup_interval_seconds=600)
+    )
+
+    (cleanup,) = worker.cron_jobs
+    assert cleanup.name == CLEAN_UP_SIGNUP_JOB
+    assert cleanup.minute == set(range(0, 60, 10))
+    assert cleanup.second == {0}

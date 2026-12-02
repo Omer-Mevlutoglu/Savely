@@ -11,8 +11,12 @@ It reads each message in this order:
    hour; after that every code gets "too many attempts" until the hour passes.
 3. **Anything else** passes on to ingestion when the sender is linked (has a
    platform account), or the gate is off (`SIGNUP_GATE_ENABLED=false`). An
-   unlinked sender is sent the signup link, at most once per
-   `SIGNUP_REMINDER_INTERVAL_SECONDS`, and nothing they sent is kept.
+   unlinked sender gets a reminder, at most once per
+   `SIGNUP_REMINDER_INTERVAL_SECONDS`, and nothing they sent is kept. The
+   reminder names the step they are stuck on: a sender who claimed a code but
+   didn't tap yet gets the Instagram confirmation again; one who tapped "Yes,
+   link" is told to finish on the website; anyone else, including someone who
+   deleted their data, gets the signup link.
 
 Steps 1 and 2 apply to linked and unlinked senders alike, and also while the
 gate is off, so a code or a tap never reaches chat routing, the conversation
@@ -40,9 +44,11 @@ from app.signup.replies import SignupAnswer, SignupReply, SignupTap, read_signup
 from app.signup.repository import (
     AnswerOutcome,
     ClaimOutcome,
+    PendingClaim,
     cancel_on_instagram,
     claim_pairing_request,
     confirm_on_instagram,
+    find_pending_claim,
     is_linked,
 )
 from app.signup.state import SignupState
@@ -134,7 +140,10 @@ class SignupGate:
         async with self._session_factory() as session:
             if await is_linked(session, message.platform, message.sender_id):
                 return GateDecision.PASS
-        await self._invite(message)
+            claim = await find_pending_claim(
+                session, message.platform, message.sender_id, self._clock()
+            )
+        await self._remind(message, claim)
         return GateDecision.HANDLED
 
     def _read_code(self, text: str) -> str | None:
@@ -172,14 +181,14 @@ class SignupGate:
         logger.info("signup_code_claimed", extra={"outcome": claim.outcome.value})
         await self._queue_reply(message, _REPLY_TO_CLAIM[claim.outcome], claim.request_id)
 
-    async def _invite(self, message: SenderMessage) -> None:
+    async def _remind(self, message: SenderMessage, claim: PendingClaim | None) -> None:
         interval = timedelta(seconds=self._settings.signup_reminder_interval_seconds)
         if not await self._state.take_reminder_slot(message.platform, message.sender_id, interval):
             logger.info("signup_invitation_skipped", extra={"reason": "sent_recently"})
             return
-        reply = SignupReply.INVITE_AFTER_SHARE if message.is_share else SignupReply.INVITE
+        reply, request_id = _reminder(message, claim)
         try:
-            await self._queue_reply(message, reply)
+            await self._queue_reply(message, reply, request_id)
         except RedisError:
             # Meta delivers the message again after an error; it must find the slot free.
             await self._state.release_reminder_slot(message.platform, message.sender_id)
@@ -200,3 +209,13 @@ class SignupGate:
                 "last_message_at": message.received_at.isoformat(),
             },
         )
+
+
+def _reminder(
+    message: SenderMessage, claim: PendingClaim | None
+) -> tuple[SignupReply, uuid.UUID | None]:
+    if claim is None:
+        return (SignupReply.INVITE_AFTER_SHARE if message.is_share else SignupReply.INVITE), None
+    if claim.confirmed_on_instagram:
+        return SignupReply.FINISH_ON_WEBSITE, None
+    return SignupReply.CONFIRM_LINK, claim.request_id

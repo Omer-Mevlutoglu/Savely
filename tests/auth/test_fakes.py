@@ -38,3 +38,16 @@ async def test_a_scripted_failure_is_raised_once() -> None:
     with pytest.raises(AuthProviderError, match="down"):
         await provider.send_email_code(EMAIL)
     await provider.send_email_code(EMAIL)
+
+
+async def test_deleting_an_account_ends_its_sessions_and_the_email_gets_a_new_one() -> None:
+    provider = FakeAuthProvider()
+    sent = await provider.send_email_code(EMAIL)
+    signed_in = await provider.sign_in_with_code(sent.method_id, FAKE_EMAIL_CODE, 30)
+
+    await provider.delete_user(sent.provider_user_id)
+
+    with pytest.raises(SessionInvalidError):
+        await provider.verify_session(signed_in.session_token)
+    assert (await provider.send_email_code(EMAIL)).provider_user_id != sent.provider_user_id
+    assert provider.deleted_users == [sent.provider_user_id]

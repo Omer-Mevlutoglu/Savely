@@ -36,10 +36,12 @@ class FakeAuthProvider:
         sent_emails: Every address a code was sent to, in order.
         fail_next: Errors to raise instead of answering, keyed by method name
             (`send_email_code`, `sign_in_with_code`, `verify_session`,
-            `revoke_session`); each is raised once.
+            `revoke_session`, `delete_user`); each is raised once.
+        deleted_users: Every account id `delete_user` was called with, in order.
     """
 
     sent_emails: list[str] = field(default_factory=list)
+    deleted_users: list[str] = field(default_factory=list)
     fail_next: dict[str, AuthProviderError] = field(default_factory=dict)
     _accounts: dict[str, str] = field(default_factory=dict)
     _sessions: dict[str, VerifiedSession] = field(default_factory=dict)
@@ -127,6 +129,30 @@ class FakeAuthProvider:
         """
         self._raise_scripted_failure("revoke_session")
         self._sessions.pop(session_token, None)
+
+    async def delete_user(self, provider_user_id: str) -> None:
+        """Forget an account and end its sessions; see `AuthProvider`.
+
+        The same email then gets a new account, as at Stytch.
+
+        Args:
+            provider_user_id: The account.
+
+        Raises:
+            AuthProviderError: If the test scripted a failure.
+        """
+        self._raise_scripted_failure("delete_user")
+        self.deleted_users.append(provider_user_id)
+        emails = [email for email, account in self._accounts.items() if account == provider_user_id]
+        for email in emails:
+            del self._accounts[email]
+        ended = [
+            token
+            for token, session in self._sessions.items()
+            if session.provider_user_id == provider_user_id
+        ]
+        for token in ended:
+            del self._sessions[token]
 
     def _account_of(self, email: str) -> str:
         if email not in self._accounts:

@@ -36,6 +36,7 @@ class SignupReply(StrEnum):
     CODE_USED = "code_used"
     TOO_MANY_ATTEMPTS = "too_many_attempts"
     CONFIRMED_ON_INSTAGRAM = "confirmed_on_instagram"
+    FINISH_ON_WEBSITE = "finish_on_website"
     CANCELLED = "cancelled"
     NOT_OPEN = "not_open"
     LINKED = "linked"
@@ -151,7 +152,8 @@ class SignupReplies:
         texts: dict[SignupReply, str] = {
             SignupReply.INVITE: (
                 "Hi! To use Savely, sign up first. It takes a minute: verify your "
-                f"email, then send the code the site gives you here.\n{url}"
+                "email, then send the code the site gives you here. If you deleted "
+                f"your data before, sign up again the same way.\n{url}"
             ),
             SignupReply.INVITE_AFTER_SHARE: (
                 "Savely keeps saves only for people who signed up. Sign up, then "
@@ -166,6 +168,11 @@ class SignupReplies:
             ),
             SignupReply.CONFIRMED_ON_INSTAGRAM: (
                 "Thanks! Now go back to the website and confirm there to finish linking."
+            ),
+            SignupReply.FINISH_ON_WEBSITE: (
+                "You're almost done: go back to the website and confirm there to "
+                "finish linking. Until then, I don't keep what you send me. If the "
+                f"page is closed, get a new code here:\n{url}"
             ),
             SignupReply.CANCELLED: "Cancelled. Nothing was linked.",
             SignupReply.NOT_OPEN: (

@@ -24,10 +24,12 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.adapters.base import SenderMessage
 from app.api.webhooks import create_instagram_webhook_router
 from app.config.base import Settings
+from app.db.deletion import UserDataEraser
 from app.db.models import PairingRequest, PairingStatus, PlatformAccount, SavedItem, User
 from app.ingestion.jobs import ANSWER_CHAT_MESSAGE_JOB, INDEX_SAVED_ITEM_JOB, SEND_SIGNUP_REPLY_JOB
 from app.ingestion.service import IngestionService
 from app.ingestion.session_state import RedisIngestionState
+from app.signup.erasure import SignupDataEraser
 from app.signup.gate import GateDecision, SignupGate
 from app.signup.replies import SignupAnswer, SignupReply, signup_payload
 from app.signup.state import SignupState
@@ -506,4 +508,83 @@ async def test_an_invitation_that_could_not_be_queued_is_sent_on_the_redelivery(
     decision = await working.admit(message)
 
     assert decision is GateDecision.HANDLED
+    assert replies_sent(job_queue) == [SignupReply.INVITE]
+
+
+# --- Recovery messages for a sender stuck in signup -------------------------------
+
+
+async def test_a_sender_who_claimed_but_did_not_tap_gets_the_confirmation_again(
+    webhooks_with_gate: WebhookClientFactory,
+    session_factory: async_sessionmaker[AsyncSession],
+    job_queue: RecordingJobQueue,
+) -> None:
+    client = webhooks_with_gate(True)
+    sender_id = new_sender()
+    request_id = await claimed_request(client, session_factory, sender_id)
+
+    await deliver(client, text_webhook(sender_id, "hello? what now"))
+
+    reminder = signup_replies(job_queue)[-1]
+    assert reminder.arguments["reply"] == SignupReply.CONFIRM_LINK
+    assert reminder.arguments["request_id"] == str(request_id)
+
+
+async def test_a_sender_who_tapped_yes_is_told_to_finish_on_the_website(
+    webhooks_with_gate: WebhookClientFactory,
+    session_factory: async_sessionmaker[AsyncSession],
+    job_queue: RecordingJobQueue,
+) -> None:
+    client = webhooks_with_gate(True)
+    sender_id = new_sender()
+    request_id = await claimed_request(client, session_factory, sender_id)
+    payload = signup_payload(SignupAnswer.YES, request_id)
+    await deliver(client, text_webhook(sender_id, "Yes, link", payload=payload))
+
+    await deliver(client, share_webhook(sender_id))
+
+    assert replies_sent(job_queue)[-1] == SignupReply.FINISH_ON_WEBSITE
+    assert not job_queue.named(INDEX_SAVED_ITEM_JOB)
+
+
+async def test_a_sender_whose_claim_expired_gets_the_signup_link_again(
+    webhooks_with_gate: WebhookClientFactory,
+    session_factory: async_sessionmaker[AsyncSession],
+    job_queue: RecordingJobQueue,
+) -> None:
+    client = webhooks_with_gate(True)
+    sender_id = new_sender()
+    async with session_factory.begin() as session:
+        await add_pairing_request(
+            session,
+            new_code(),
+            status=PairingStatus.CLAIMED,
+            claimed_by=sender_id,
+            expires_at=NOW - timedelta(seconds=1),
+        )
+
+    await deliver(client, text_webhook(sender_id, "hi"))
+
+    assert replies_sent(job_queue) == [SignupReply.INVITE]
+
+
+async def test_a_sender_who_deleted_their_data_is_invited_to_sign_up_again(
+    webhooks_with_gate: WebhookClientFactory,
+    session_factory: async_sessionmaker[AsyncSession],
+    job_queue: RecordingJobQueue,
+    signup_state: SignupState,
+) -> None:
+    client = webhooks_with_gate(True)
+    sender_id = await linked_sender(session_factory)
+    async with session_factory() as session:
+        statement = select(PlatformAccount.user_id).where(
+            PlatformAccount.platform_user_id == sender_id
+        )
+        user_id = (await session.execute(statement)).scalar_one()
+    await UserDataEraser(session_factory, [SignupDataEraser(session_factory, signup_state)]).erase(
+        user_id
+    )
+
+    await deliver(client, text_webhook(sender_id, "are my saves still there?"))
+
     assert replies_sent(job_queue) == [SignupReply.INVITE]

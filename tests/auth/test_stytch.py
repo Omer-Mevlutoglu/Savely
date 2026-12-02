@@ -129,6 +129,49 @@ async def test_revoking_a_session_that_already_ended_is_not_an_error() -> None:
     await provider.revoke_session(SESSION_TOKEN)
 
 
+async def test_a_user_is_deleted_by_id_with_basic_auth() -> None:
+    provider, requests = provider_answering(answer(200, "synthetic_user_deleted.json"))
+
+    await provider.delete_user(USER_ID)
+
+    (request,) = requests
+    assert request.method == "DELETE"
+    assert str(request.url) == f"{API_URL}/v1/users/{USER_ID}"
+    assert request.headers["authorization"] == basic_auth()
+    assert request.content == b""
+
+
+async def test_an_id_is_kept_inside_its_path_segment() -> None:
+    provider, requests = provider_answering(answer(200, "synthetic_user_deleted.json"))
+
+    await provider.delete_user("user/../v1/sessions?x=1")
+
+    (request,) = requests
+    assert request.url.raw_path == b"/v1/users/user%2F..%2Fv1%2Fsessions%3Fx%3D1"
+
+
+async def test_deleting_a_user_stytch_no_longer_knows_is_not_an_error() -> None:
+    provider, _ = provider_answering(answer(404, "synthetic_error_user_not_found.json"))
+
+    await provider.delete_user(USER_ID)
+
+
+@pytest.mark.parametrize(
+    ("status_code", "name", "error_class"),
+    [
+        (429, "synthetic_error_too_many_requests.json", RateLimitedError),
+        (401, "synthetic_error_unauthorized_credentials.json", AuthProviderError),
+    ],
+)
+async def test_a_refused_deletion_raises_the_matching_error(
+    status_code: int, name: str, error_class: type[AuthProviderError]
+) -> None:
+    provider, _ = provider_answering(answer(status_code, name))
+
+    with pytest.raises(error_class):
+        await provider.delete_user(USER_ID)
+
+
 @pytest.mark.parametrize(
     ("status_code", "name", "error_class"),
     [

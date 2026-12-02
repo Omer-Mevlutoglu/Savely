@@ -143,3 +143,17 @@ class AuthProvider(Protocol):
             AuthProviderError: If the provider failed.
         """
         ...
+
+    async def delete_user(self, provider_user_id: str) -> None:
+        """Delete an account at the provider, which also ends its sessions.
+
+        Deleting an account that no longer exists is not an error.
+
+        Args:
+            provider_user_id: The provider's id of the account.
+
+        Raises:
+            RateLimitedError: If too many requests were made.
+            AuthProviderError: If the provider failed.
+        """
+        ...

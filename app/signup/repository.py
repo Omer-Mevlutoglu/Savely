@@ -55,6 +55,20 @@ class Claim:
     request_id: uuid.UUID | None = None
 
 
+@dataclass(frozen=True)
+class PendingClaim:
+    """A sender's claim that still waits for a confirmation, for a recovery message.
+
+    Attributes:
+        request_id: The claimed request.
+        confirmed_on_instagram: Whether the sender tapped "Yes, link"; then
+            only the website's confirmation is missing.
+    """
+
+    request_id: uuid.UUID
+    confirmed_on_instagram: bool
+
+
 async def is_linked(session: AsyncSession, platform: Platform, sender_id: str) -> bool:
     """Check whether a sender has a Savely account.
 
@@ -72,6 +86,38 @@ async def is_linked(session: AsyncSession, platform: Platform, sender_id: str) -
         PlatformAccount.platform == platform, PlatformAccount.platform_user_id == sender_id
     )
     return (await session.execute(statement.limit(1))).first() is not None
+
+
+async def find_pending_claim(
+    session: AsyncSession, platform: Platform, sender_id: str, now: datetime
+) -> PendingClaim | None:
+    """Find the sender's latest claim that is neither finished nor expired.
+
+    Args:
+        session: The session to work in.
+        platform: The sender's platform.
+        sender_id: The sender's platform id.
+        now: The current time.
+
+    Returns:
+        The claim; `None` when the sender holds no request that can still be linked.
+    """
+    statement = (
+        select(PairingRequest.id, PairingRequest.instagram_confirmed_at)
+        .where(
+            PairingRequest.claimed_platform == platform,
+            PairingRequest.claimed_platform_user_id == sender_id,
+            PairingRequest.status == PairingStatus.CLAIMED,
+            PairingRequest.expires_at > now,
+        )
+        .order_by(PairingRequest.created_at.desc())
+        .limit(1)
+    )
+    row = (await session.execute(statement)).first()
+    if row is None:
+        return None
+    request_id, instagram_confirmed_at = row
+    return PendingClaim(request_id, confirmed_on_instagram=instagram_confirmed_at is not None)
 
 
 async def claim_pairing_request(

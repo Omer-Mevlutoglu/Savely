@@ -112,6 +112,13 @@ class PairingStatus(StrEnum):
     EXPIRED = "expired"
 
 
+class ProviderDeletionReason(StrEnum):
+    """Why an auth provider's account waits to be deleted (decision record 0021)."""
+
+    ERASED = "erased"  # Its Savely user asked to delete their data.
+    NEVER_LINKED = "never_linked"  # It verified an email but never finished a link.
+
+
 def _one_of(column_name: str, values: type[StrEnum]) -> str:
     quoted_values = ", ".join(f"'{value}'" for value in values)
     return f"{column_name} IN ({quoted_values})"
@@ -429,6 +436,8 @@ class PairingRequest(Base):
             "claimed_platform",
             "claimed_platform_user_id",
         ),
+        Index("ix_pairing_request_expires_at", "expires_at"),
+        Index("ix_pairing_request_provider_user_id", "provider_user_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -445,6 +454,31 @@ class PairingRequest(Base):
     instagram_confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     web_confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ProviderAccountDeletion(Base):
+    """An auth provider's account that Savely still has to delete there (decision record 0021).
+
+    Only the provider's id for the account is kept, never an email. A row is
+    written in the same transaction as "delete my data" (`erased`, due at
+    once), or when the last pairing request of an account that never linked is
+    cleaned up (`never_linked`, due `UNLINKED_WEB_ACCOUNT_TTL_SECONDS` after that
+    request was opened). The signup cleanup deletes due accounts at the
+    provider and then the row; an account that is linked by then is kept.
+    """
+
+    __tablename__ = "provider_account_deletion"
+    __table_args__ = (
+        CheckConstraint(_one_of("reason", ProviderDeletionReason), name="reason_is_known"),
+        Index("ix_provider_account_deletion_delete_after", "delete_after"),
+    )
+
+    provider: Mapped[str] = mapped_column(Text, primary_key=True)
+    provider_user_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    reason: Mapped[str] = mapped_column(Text)
+    delete_after: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    failed_attempts: Mapped[int] = mapped_column(Integer, server_default=text("0"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
