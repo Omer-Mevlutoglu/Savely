@@ -33,14 +33,22 @@ step stored for a user who was deleted meanwhile is erased again.
 **Logs** hold ids, the type, outcomes and costs, never content. Each indexed
 item logs whether it was escalated and what its model calls cost, which gives
 the escalation rate and the cost per item.
+
+**Timing** (SAV-40). Each run logs `indexing_run_timed`, and each part of it
+`indexing_step_timed`: `start` (the payload, the item and the reserved try),
+every step, `read_post` and `finish`, in the order they run. Each record has
+`duration_ms` and an `outcome`: `done`, `reused` for a step an earlier run
+finished, `failed` for a speech-to-text that failed without failing the save,
+or `error`/`cancelled` with the error's class name. Model calls inside a step
+are logged by `app.models.timed`, with the same `saved_item_id` and `step`.
 """
 
 import asyncio
 import copy
 import logging
 import uuid
-from collections.abc import AsyncIterator, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Iterator, Sequence
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Final
@@ -52,6 +60,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.adapters.base import CaptureEvent
 from app.db.models import ItemStatus, SavedItem
 from app.ingestion.repository import lock_user
+from app.logging_config import Timer, log_context, milliseconds_since, timed
 from app.models.base import ContentPart, Image, Video
 from app.models.errors import ModelCreditsError, ModelError
 from app.pipeline.costs import CallCosts
@@ -119,6 +128,15 @@ _DESCRIBED_ERRORS: Final = (
 # The name of the work before the first step, in logs: reading the payload and the item.
 _START: Final = "start"
 _RESUMABLE_STATUSES: Final = frozenset({ItemStatus.PENDING, ItemStatus.ENRICHING})
+# Timing records (`docs/development.md`, "Timing"): their messages, the parts of
+# a run that are not steps of their own, and the outcomes a record can have.
+RUN_TIMED_EVENT: Final = "indexing_run_timed"
+STEP_TIMED_EVENT: Final = "indexing_step_timed"
+READ_POST: Final = "read_post"
+FINISH: Final = "finish"
+OUTCOME_DONE: Final = "done"
+OUTCOME_REUSED: Final = "reused"
+OUTCOME_RETRY: Final = "retry"
 
 
 class IndexOutcome(StrEnum):
@@ -193,6 +211,7 @@ class _Run:
     finished: dict[Step, JsonObject]
     current: Step = Step.FETCH
     costs: CallCosts = field(default_factory=CallCosts)
+    speech_outcome: SpeechOutcome | None = None
 
     def resume(self, step: Step) -> JsonObject | None:
         """Make `step` the current one, and return its output if it already finished."""
@@ -224,6 +243,30 @@ class _Attempt:
             "step": self.run.current if self.run is not None else _START,
             "error": describe(error),
         }
+
+
+@contextmanager
+def _timed_step(step: str, run: _Run | None = None) -> Iterator[Timer]:
+    """Time one part of a run, and name it in the model calls' timing records too.
+
+    A part that ends without setting an outcome is `reused` if an earlier run
+    finished it, and `done` otherwise.
+    """
+    with log_context(step=step), timed(logger, STEP_TIMED_EVENT, step=step) as timer:
+        yield timer
+        if timer.outcome is None:
+            reused = run is not None and step in run.finished
+            timer.outcome = OUTCOME_REUSED if reused else OUTCOME_DONE
+
+
+def _media_fields(media: StoredMedia) -> dict[str, object]:
+    """The fetch step's timing fields: what was kept, never where it came from."""
+    return {
+        "media_kind": media.kind,
+        "unavailable_reason": media.unavailable_reason,
+        "has_audio": media.has_audio,
+        "media_duration_seconds": media.duration_seconds,
+    }
 
 
 def describe(error: BaseException) -> str:
@@ -312,6 +355,19 @@ class ItemIndexer:
                 and this is not the item's last try.
             Exception: Any other error, after the item is marked `failed`.
         """
+        with (
+            log_context(saved_item_id=str(saved_item_id)),
+            timed(logger, RUN_TIMED_EVENT) as timer,
+        ):
+            try:
+                outcome = await self._index(user_id, saved_item_id)
+            except RetryLaterError:
+                timer.outcome = OUTCOME_RETRY
+                raise
+            timer.outcome = outcome
+            return outcome
+
+    async def _index(self, user_id: uuid.UUID, saved_item_id: uuid.UUID) -> IndexOutcome:
         attempt = _Attempt(user_id=user_id, item_id=saved_item_id)
         deadline = asyncio.timeout(self._run_deadline_seconds)
         try:
@@ -343,15 +399,22 @@ class ItemIndexer:
             raise
 
     async def _index_within_deadline(self, attempt: _Attempt) -> IndexOutcome:
-        event = await self._payloads.capture(attempt.user_id, attempt.item_id)
-        if event is None:
-            logger.info("indexing_payload_missing", extra={"saved_item_id": str(attempt.item_id)})
-            return IndexOutcome.GONE
-        started = await self._start(attempt)
-        if isinstance(started, IndexOutcome):
-            if attempt.acknowledgment is not None:
-                await self._acknowledger.send(attempt.acknowledgment)
-            return started
+        with _timed_step(_START) as timer:
+            event = await self._payloads.capture(attempt.user_id, attempt.item_id)
+            if event is None:
+                logger.info(
+                    "indexing_payload_missing", extra={"saved_item_id": str(attempt.item_id)}
+                )
+                timer.outcome = IndexOutcome.GONE
+                return IndexOutcome.GONE
+            # From the user's share, as the platform dated it, to this run's start.
+            timer.fields["since_received_ms"] = milliseconds_since(event.received_at)
+            started = await self._start(attempt)
+            if isinstance(started, IndexOutcome):
+                if attempt.acknowledgment is not None:
+                    await self._acknowledger.send(attempt.acknowledgment)
+                timer.outcome = started
+                return started
         attempt.run = _Run(user_id=attempt.user_id, item_id=attempt.item_id, finished=started)
         await self._run_steps(attempt.run, event)
         return IndexOutcome.INDEXED
@@ -396,20 +459,39 @@ class ItemIndexer:
             return await finished_steps(session, attempt.item_id)
 
     async def _run_steps(self, run: _Run, event: CaptureEvent) -> None:
-        media = await self._fetch(run, event)
-        caption, collection = await self._post_text(run)
+        with _timed_step(Step.FETCH, run) as timer:
+            media = await self._fetch(run, event)
+            timer.fields.update(_media_fields(media))
+        with _timed_step(READ_POST, run):
+            caption, collection = await self._post_text(run)
         if media.kind is None and caption is None:
             raise NothingToIndexError("the item has no media and no caption")
-        classification = await self._classify(run, media, caption, collection)
-        transcript = await self._transcribe(run, media)
+        with _timed_step(Step.CLASSIFY, run) as timer:
+            classification = await self._classify(run, media, caption, collection)
+            timer.fields["type"] = classification.type_name
+        with _timed_step(Step.TRANSCRIBE, run) as timer:
+            transcript = await self._transcribe(run, media)
+            if run.speech_outcome is not None:
+                timer.fields["speech_outcome"] = run.speech_outcome
+            if run.speech_outcome is SpeechOutcome.FAILED:
+                timer.outcome = RunStatus.FAILED
         post = PostText(caption, collection, transcript)
-        extraction = await self._extract(run, classification, post, media)
-        summary, category = await self._normalize(run, classification, extraction)
-        await self._embed(run, summary, transcript)
-        await self._finish(
-            run, media, classification, extraction, has_speech=transcript is not None
-        )
-        await self._confirm(run, event, category)
+        with _timed_step(Step.EXTRACT, run) as timer:
+            extraction = await self._extract(run, classification, post, media)
+            timer.fields["escalation"] = extraction.escalation
+        with _timed_step(Step.NORMALIZE, run):
+            summary, category = await self._normalize(run, classification, extraction)
+        with _timed_step(Step.EMBED, run):
+            await self._embed(run, summary, transcript)
+        with _timed_step(FINISH, run):
+            await self._finish(
+                run, media, classification, extraction, has_speech=transcript is not None
+            )
+        with _timed_step(Step.CONFIRM, run) as timer:
+            await self._confirm(run, event, category)
+            if Step.CONFIRM not in run.finished:
+                # From the user's share, as the platform dated it, to the confirmation.
+                timer.fields["since_received_ms"] = milliseconds_since(event.received_at)
 
     async def _fetch(self, run: _Run, event: CaptureEvent) -> StoredMedia:
         output = run.resume(Step.FETCH)
@@ -461,6 +543,7 @@ class ItemIndexer:
                 item = await load_item(session, run.item_id)
             return item.transcript if item is not None and output.get("has_speech") else None
         speech = await self._steps.speech.transcribe(media)
+        run.speech_outcome = speech.outcome
         run.count(speech.costs)
         async with self._locked(run) as (session, item):
             item.transcript = speech.speech_text

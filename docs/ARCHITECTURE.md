@@ -147,6 +147,7 @@ Notes:
 - **The confirmation** is written in the user's language. Until it is known (or while that language has no wording), it is written in English. It names the collection the user gave the post, when they did before it was sent (§3.1, record 0018).
 - **The confirmation quotes its reel** (SAV-41, decision record 0004). Saving takes long enough that a user who shares several reels in a row gets the notes later, one after another, so each note replies to the message its item was saved with (`reply_to.mid` = `source_message_id`), and Instagram shows that reel above it. This holds for DM shares and saves into the collaborative collection alike, and for the collection confirmations ("Saved to Food"). If Meta refuses the reply (`MessengerRequestError`, e.g. the message was deleted), nothing was sent, so the same text goes out once without the quote, never a third time. A reply that may have arrived (a timeout or a 5xx), is still throttled after the messenger's retries, or falls outside the reply window gets no plain copy. An item without a message id gets a plain message. The `confirm` step's output records which happened in `quote`: `quoted`, `refused_sent_plain` or `no_source_message` (`app/agent/replies/quoting.py`).
 - **Cost and escalation** are logged per item: its type, whether it was escalated, and the charges of its model calls.
+- **Timing** (SAV-40). Each run logs how long it waited in the queue, how long each step took (fetch with its download and ffmpeg phases, and the `start`, `read_post` and `finish` parts around the steps), and how long each model call inside a step took, the escalation included, with each outcome: done, reused from an earlier run, failed, retried or cancelled. The records hold ids, names, counts and durations, never content (`docs/development.md`, "Timing").
 - **Any language, anywhere.** Captions, speech and replies can be in any language, and places can be in any country. Nothing in the pipeline assumes a language, a city or a country (decision record 0005).
 
 ### 3.4 Content types, open categories and the vocabulary
@@ -243,6 +244,8 @@ flowchart TD
 **Every word of a chat answer is the model's, in the user's language** (decision record [0020](decisions/0020-model-authored-chat-wording.md), owner decision of 1 Dec 2026): the reply, the notice and the deletion question. There is no table of fixed chat wording and no translation call. The one fixed line is the English error message the chat worker sends when the model itself failed. The deletion question comes as five parts (what is deleted, a warning that it can't be undone, how to confirm with `{button}` and `{minutes}`, the button's label, and the "done" message). The code builds it with the real time limit and the warning in its own "⚠️" paragraph, refuses any part with a digit, a stray placeholder or the wrong length, and asks the decision model whether it clearly says the deletion can't be undone and how many minutes are left (`DELETION_WORDING_MIN_PROBABILITY`). A question that fails is written again and never sent otherwise, so nothing becomes confirmable; only the button's fixed payload ever confirms.
 
 **Hidden reasoning has a budget.** A reasoning model counts its hidden reasoning in the output limit, and once spent all of it, leaving an empty reply (SAV-55). Every step sends `AGENT_REASONING_MAX_TOKENS`, below `AGENT_MAX_OUTPUT_TOKENS`, as the most it may reason. A reply that still reached the limit with no text and no tool call, in any step, is asked for again within the step cap above; a malformed reply is not. The logs give each cut-off's finish reason and token counts and each turn's tokens and cost, never the user's or the model's text.
+
+**Timing** (SAV-40). Each answer logs how long it waited in the chat queue, how long preparing, the agent, sending and storing took, each model step of the agent with whether it called tools, each tool call by name, and every model call, also those behind routing and the tools. The records hold names, counts and durations under a random id per try, never a message, an id of the user or the tools' arguments and results (`docs/development.md`, "Timing").
 
 Location for places in Phase 1: the user can type an area ("I'm in Beşiktaş") or share their location in the DM. Real "near me" alerts come with the mobile app.
 
@@ -434,6 +437,7 @@ Savely/
       errors.py             # error types of model calls
       factory.py            # builds every client from the settings
       fakes.py              # fake implementations of the interfaces, for tests
+      timed.py              # wrappers that log each call's duration (SAV-40)
       openrouter/
         transport.py        # shared HTTP transport: key, timeouts, retries, error mapping
         routing.py          # which provider served a reply, from OpenRouter's routing metadata
@@ -521,6 +525,7 @@ Savely/
   extension/                # Phase 2 browser extension
   scripts/spikes/           # reproducible experiments behind decision records
   scripts/run_normalization_evals.py  # scores filter normalization on those cases
+  scripts/timing_summary.py # medians and slowest of the workers' timing records (SAV-40)
   tests/
     fixtures/webhooks/      # real (anonymized) webhook payloads
     fixtures/openrouter/    # model responses written from the provider's documentation; dated_model/ is recorded (record 0010)

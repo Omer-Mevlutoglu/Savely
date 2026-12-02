@@ -435,6 +435,64 @@ What the logging setup does for you:
 - There is no access log. Uvicorn's access records hold the client's address and the full query string, so they are switched off. To see a request in the logs, log it from the application code, without personal data.
 - The API is started with `--ws none`. It has no WebSocket endpoints, and uvicorn would otherwise log the address and query string of every WebSocket handshake.
 
+### Timing
+
+Both workers log how long each part of their work took (SAV-40), so a slow save or answer can be broken down. Each timing record is one JSON line at `INFO`, written by `app.logging_config.timed()` when the part ends. It holds ids, names, counts, `duration_ms` and `outcome`, and never a caption, transcript, question, reply, tool argument or result, media link or token. Durations come from a monotonic clock, in milliseconds with one decimal. Timing changes no behaviour, and the parts run in the same order as before.
+
+**Every timing record has:**
+
+| Field | Meaning |
+|---|---|
+| `message` | Which kind of record it is (tables below) |
+| `duration_ms` | How long the part took |
+| `outcome` | `ok`, or what the part set itself (below). An error that escaped the part is `error`, and a cancellation (the run's deadline, a shutdown) is `cancelled`, unless the part had set an outcome first |
+| `error` | The class name of the error that escaped the part, such as `ModelUnavailableError`. Never its message |
+
+**Indexing** (`python -m app.pipeline.worker`). Every record of a job also has `saved_item_id` and `job_try`.
+
+| Message | One per | Extra fields and outcomes |
+|---|---|---|
+| `indexing_job_started` | run of a job | `queue_wait_ms`: from when the run was due (after a retry, from the end of its delay) to its start. `since_queued_ms`: from when the job was first queued, earlier runs and their delays included. No `duration_ms` |
+| `indexing_run_timed` | run | outcome `indexed`, `gone`, `not_pending`, `failed` (also out of credits, and the last try), or `retry` (with `error: RetryLaterError`) |
+| `indexing_step_timed` | part of a run, in the order they run: `start`, `fetch`, `read_post`, `classify`, `transcribe`, `extract`, `normalize`, `embed`, `finish`, `confirm` | `step`. Outcome `done`, or `reused` for a step an earlier run finished. `start` (reading the payload and the item, reserving a try) ends `gone`, `not_pending` or `failed` when the run stops there, and has `since_received_ms`: from the user's share, as the platform dated it, to the end of the start. `fetch` has `media_kind`, `unavailable_reason`, `has_audio`, `media_duration_seconds`. `classify` has `type`. `transcribe` has `speech_outcome` and ends `failed` when speech-to-text failed without failing the save. `extract` has `escalation` (`not_needed`, `no_media`, `found`, `not_found`). `confirm` has `since_received_ms` to the end of the confirmation: share to "Saved as" note |
+| `indexing_phase_timed` | part of `fetch` | `step: fetch`, `phase`: `download` (ends with the unavailable reason when the link was refused, too large or not media), `probe`, `video_copy`, `still`, `store` (with `file`) |
+| `model_call_timed` | model call | `step`, `role` (`classifier`, `transcriber`, `text`, `escalation`, `embedder`), `operation`, `model` (the model that answered). `questions` for a decision, `texts` for an embedding, `attempts` for speech-to-text (2 when the fallback ran), `finish_reason` and `tool_calls` for a reply. The escalation is the `escalation` call inside `extract`; normalization's calls are the `classifier` and `embedder` calls inside `normalize` |
+
+The time a step spent outside its model calls (reading the media, extracting the audio with ffmpeg, writing to Postgres) is the step's `duration_ms` minus its model calls'. Recording a failure is part of the run, not of a step.
+
+**Chat** (`python -m app.agent.worker`). Every record of a try also has `chat_run_id`, a random id made for that try, and `job_try`. No id of the user, the message or an item is logged, and no text.
+
+| Message | One per | Extra fields and outcomes |
+|---|---|---|
+| `chat_job_started` | try of a job | `queue_wait_ms` and `since_queued_ms`, as for indexing. No `duration_ms` |
+| `chat_run_timed` | try | outcome: the `ChatOutcome` (`answered`, `already_sent`, `failed`, …) or `retry` |
+| `chat_phase_timed` | part of a try | `phase`: `prepare` (reading the message, memory and profile, and the route's decision; outcome `answer`, `collection_hint`, `store_only` or a `ChatOutcome` that ends the try), `agent` (the whole agent run), `send` and `store`. A `send` has `kind` (`answer`, `collection_confirmation`, `deletion_done`, `error_message`) and, once sent, `since_received_ms` from when the user sent the text; an answer's also has `results` and `complete` |
+| `agent_step_timed` | text-model call of the agent | `step` (the loop's step), `kind` (`tool_step`, `answer_step`), `tool_calls`. Outcome `tool_calls`, `reply`, or `error`: `SchemaOutputError` is an answer cut off at the output limit, which the agent asks for again |
+| `agent_tool_timed` | tool call | `tool`: the tool's name, or the toolbox's own `begin_turn` and `result_cards`. `offered_items` (a count) for a model's tool call |
+| `model_call_timed` | model call | as for indexing, with `phase` (and `tool` inside a tool call) instead of `step`. The agent's own text-model calls appear here too (`role: text`), next to their `agent_step_timed` record |
+
+#### Measure locally
+
+The baseline and the after numbers are measured by Muhammed and Claude on the real models, outside the agent worktrees (SAV-22). Every model call costs money, so this is never run by an agent or in CI. Logs and the summary stay outside Git: they hold item ids and timings, and the reels and questions themselves are private.
+
+1. In the checkout to measure, note the commit and the models: `git rev-parse HEAD`, and `DECISION_MODEL`, `TEXT_MODEL`, `TEXT_MODEL_PROVIDER`, `ESCALATION_MODEL`, `TRANSCRIPTION_MODEL`, `TRANSCRIPTION_FALLBACK_MODEL` and `EMBEDDING_MODEL` from `.env`. Keep `LOG_LEVEL=INFO` or lower.
+2. Start everything as usual (`docker compose up --build --detach --wait` and the tunnel, see [Instagram webhook](#instagram-webhook)), then note the start: `SINCE=$(date -u +%Y-%m-%dT%H:%M:%SZ)`.
+3. Share at least 10 reels to the bot, **one at a time**: wait for each "Saved as" note before the next, so no save waits behind another. Then send at least 10 questions, one at a time, each after the last answer. Note each case's kind and language.
+4. Save the workers' logs outside the repo:
+   ```bash
+   mkdir -p ~/savedagent-timing/<label>
+   docker compose logs --no-log-prefix --since "$SINCE" worker > ~/savedagent-timing/<label>/worker.jsonl
+   docker compose logs --no-log-prefix --since "$SINCE" chat_worker > ~/savedagent-timing/<label>/chat_worker.jsonl
+   ```
+5. Summarize them; this reads the files only:
+   ```bash
+   python -m scripts.timing_summary ~/savedagent-timing/<label>/*.jsonl
+   ```
+   It prints one markdown table per timed part: the count, the median and the slowest in milliseconds, and every outcome other than success. "Indexing: share to saved note" (the `confirm` row) is the time the user waits for the note; "Chat: text to answer" (the `send / answer` row) is the time they wait for an answer.
+6. Post on the ticket: the commit, the models and provider, how many cases of which kind and language, the summary's medians and slowest, and the failures. Not the reels, the questions or the logs.
+
+For an after table, repeat the same cases with the same models and settings. If the commit or a model changed in between in a way that affects the comparison, measure the baseline again on the same setup and say so.
+
 ## Indexing pipeline
 
 Every saved item is understood once, when it is saved (`docs/ARCHITECTURE.md` §3.3, decision record [0012](decisions/0012-indexing-pipeline.md)). The webhook queues one `index_saved_item` job per item, and the worker runs these steps:
@@ -922,7 +980,7 @@ app/
   main.py             # FastAPI app factory and GET /health
   config/             # settings from environment variables, one module per group:
                       # base (the API's Settings), models, messenger, pipeline, retrieval, agent, chat
-  logging_config.py   # JSON logging setup
+  logging_config.py   # JSON logging setup, and timing records (`timed`, `log_context`)
   adapters/
     base.py           # CaptureEvent and ChatMessage: what every adapter outputs
     instagram.py      # signature check, webhook parsing → CaptureEvent / ChatMessage
@@ -940,7 +998,7 @@ app/
     vocabulary/       # open values, normalization and the shared vocabulary
     recovery/         # per-item run state and the stuck-item sweeper
   types/              # content-type registry: one module per built-in type
-  models/             # model interfaces, errors, factory and fakes (see "Models")
+  models/             # model interfaces, errors, factory, fakes and timing wrappers (see "Models")
     openrouter/       # the shared HTTP transport, routing checks, JSON helpers
     clients/          # one client per model role
   agent/
@@ -976,6 +1034,7 @@ app/
 alembic.ini           # Alembic configuration
 scripts/spikes/       # reproducible experiments behind decision records (see its README)
 scripts/ci/           # helpers the CI workflows run: the mutation report, a pull request's head
+scripts/timing_summary.py # summarizes the workers' timing records (see "Timing")
 tests/                # pytest suite, in folders that mirror app/
 docker/postgres/      # Postgres 16 image with PostGIS and pgvector
 docker-compose.yml    # local stack: db, redis, api, worker, chat_worker
