@@ -16,6 +16,12 @@
   <a href="docs/decisions/">Decisions</a>
   ·
   <a href="docs/development.md">Development</a>
+  ·
+  <a href="SECURITY.md">Security</a>
+</p>
+
+<p align="center">
+  <img src="./assets/savely-showcase.png" alt="Two phones showing Savely in Instagram DMs: reels saved to a collection and confirmed by the bot, and a question about places saved in Beşiktaş answered from the user's saves" width="640">
 </p>
 
 You save posts on Instagram all the time: a restaurant to try, a movie to watch, a study tip. Instagram lets you sort them into collections, but you can't search or filter inside them. Standing in a new neighbourhood, you can't ask "which restaurants did I save around here?". So the saves pile up and get forgotten.
@@ -68,4 +74,8 @@ Working today: Savely receives the reels and posts you save into a collaborative
 
 ## License
 
-[MIT](./LICENSE)
+Copyright (c) 2026 Muhammed Erbay.
+
+Savely is licensed under the [GNU Affero General Public License v3.0](./LICENSE) (`AGPL-3.0-only`). You may use, study and change the code. If you run a modified version as a service that other people use over a network, you must publish your full source code under the same license.
+
+For a commercial license without these terms, contact the author.

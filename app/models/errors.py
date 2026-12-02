@@ -69,7 +69,12 @@ class ModelAuthenticationError(ModelRequestError):
 
 
 class ModelCreditsError(ModelRequestError):
-    """The account or key has no credits left."""
+    """The account or key has no credits left.
+
+    Credits don't come back by themselves, so this is never retried: not by
+    the transport, not by the speech-to-text fallback, and not by the
+    indexer, which fails the item at once (SAV-47).
+    """
 
 
 class ModelRateLimitError(ModelError):

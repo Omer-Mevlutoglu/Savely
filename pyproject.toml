@@ -7,7 +7,7 @@ name = "savely"
 version = "0.1.0"
 description = "Indexes posts saved on social platforms and lets users search them by chat."
 readme = "README.md"
-license = "MIT"
+license = "AGPL-3.0-only"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "alembic>=1.20",

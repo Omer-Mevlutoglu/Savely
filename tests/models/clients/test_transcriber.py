@@ -11,6 +11,7 @@ from app.models.base import (
 )
 from app.models.clients.transcriber import FallbackTranscriber, OpenRouterTranscriber
 from app.models.errors import (
+    ModelCreditsError,
     ModelResponseError,
     ModelUnavailableError,
     TranscriptionFailedError,
@@ -21,6 +22,7 @@ from tests.models.conftest import MAX_ATTEMPTS, Connect
 from tests.models.support import (
     TIMEOUT_SECONDS,
     TRANSCRIPTIONS_URL,
+    SleepRecorder,
     error_response,
     fixture_response,
     json_response,
@@ -336,3 +338,53 @@ async def test_transcripts_that_list_no_attempts_still_get_one_attempt_per_model
         TranscriptionAttempt(model=DEFAULT_MODEL, outcome="empty"),
         TranscriptionAttempt(model=FALLBACK_MODEL, outcome="text"),
     )
+
+
+async def test_out_of_credits_on_the_default_model_is_one_call_and_never_reaches_the_fallback(
+    connect: Connect, sleep_recorder: SleepRecorder
+) -> None:
+    server, transport = connect([error_response(402)])
+
+    with pytest.raises(ModelCreditsError) as raised:
+        await with_fallback(transport).transcribe(CLIP)
+
+    assert len(server.requests) == 1
+    assert server.only_request.body["model"] == DEFAULT_MODEL
+    assert sleep_recorder.delays == []
+    assert raised.value.status == 402
+    assert raised.value.model == DEFAULT_MODEL
+
+
+async def test_out_of_credits_on_the_fallback_after_an_error_is_raised_as_itself(
+    connect: Connect,
+) -> None:
+    server, transport = connect([error_response(400), error_response(402)])
+
+    with pytest.raises(ModelCreditsError) as raised:
+        await with_fallback(transport).transcribe(CLIP)
+
+    assert len(server.requests) == 2
+    assert raised.value.model == FALLBACK_MODEL
+
+
+async def test_out_of_credits_on_the_fallback_after_no_words_is_raised_not_an_empty_transcript(
+    connect: Connect,
+) -> None:
+    server, transport = connect([json_response(empty_transcript_response()), error_response(402)])
+
+    with pytest.raises(ModelCreditsError):
+        await with_fallback(transport).transcribe(CLIP)
+
+    assert len(server.requests) == 2
+
+
+async def test_out_of_credits_on_the_default_model_stops_a_fake_fallback_from_being_asked() -> None:
+    credits = ModelCreditsError("out of credits", operation="transcribe", model=DEFAULT_MODEL)
+    fallback = FakeTranscriber([Transcript(text=SPOKEN_TEXT, model=FALLBACK_MODEL)])
+
+    with pytest.raises(ModelCreditsError):
+        await FallbackTranscriber(primary=FakeTranscriber([credits]), fallback=fallback).transcribe(
+            CLIP
+        )
+
+    assert fallback.calls == []

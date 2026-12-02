@@ -9,7 +9,9 @@ so the format is a setting per model.
 
 `FallbackTranscriber` applies the owner's rule (SAV-7): ask the default model,
 and ask the fallback when the default fails or returns no words. There is no
-routing by language.
+routing by language. Running out of credits (HTTP 402) is the exception: the
+account is empty for every model, so `ModelCreditsError` is raised as it is,
+from either model, and the fallback is never asked after it (SAV-47).
 
 Metadata a model does not return is `None` on the transcript, never invented.
 The fallback model returns no language and no timestamps, so a transcript it
@@ -29,7 +31,12 @@ from app.models.base import (
     TranscriptSegment,
     TranscriptWord,
 )
-from app.models.errors import ModelError, ModelResponseError, TranscriptionFailedError
+from app.models.errors import (
+    ModelCreditsError,
+    ModelError,
+    ModelResponseError,
+    TranscriptionFailedError,
+)
 from app.models.openrouter.transport import ModelCall, OpenRouterTransport
 from app.models.openrouter.wire import (
     JsonObject,
@@ -170,7 +177,9 @@ class FallbackTranscriber(Transcriber):
             The transcript. Its `model` names the model whose answer it is.
 
         Raises:
-            TranscriptionFailedError: If both models failed.
+            ModelCreditsError: If either model answered that the account is out
+                of credits. After the default's, the fallback is not asked.
+            TranscriptionFailedError: If both models failed for another reason.
         """
         primary = await self._ask_primary(audio)
         if isinstance(primary, Transcript) and not primary.is_empty:
@@ -186,6 +195,8 @@ class FallbackTranscriber(Transcriber):
         )
         try:
             fallback = await self._fallback.transcribe(audio)
+        except ModelCreditsError:
+            raise
         except ModelError as error:
             attempts = (*first_attempts, _failed_attempt(error))
             if isinstance(primary, Transcript):
@@ -196,6 +207,8 @@ class FallbackTranscriber(Transcriber):
     async def _ask_primary(self, audio: Audio) -> Transcript | ModelError:
         try:
             return await self._primary.transcribe(audio)
+        except ModelCreditsError:
+            raise
         except ModelError as error:
             return error
 

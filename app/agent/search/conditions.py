@@ -9,7 +9,9 @@ declared by the content type (`FilterSource`); nothing here names a type or a
 filter.
 
 Values come normalized (`filter_normalization`), so they are compared exactly,
-the way they are stored, and the JSON indexes can be used.
+the way they are stored, and the JSON indexes can be used. An area is compared
+with every spelling normalization found of it in the user's saves, because
+hints are stored as the post wrote them ("Kadıköy" and "kadıköy").
 """
 
 import sys
@@ -181,6 +183,7 @@ def filter_predicates(
     context: FilterContext,
     *,
     item_wide: bool,
+    spellings: Sequence[str] = (),
 ) -> FilterPredicates:
     """Build where one of a type's filters holds.
 
@@ -192,6 +195,10 @@ def filter_predicates(
             item. Otherwise only the linked entity's data and its own mention
             in `fields.entities` decide; the list of every mention's values at
             the top of `fields` never does.
+        spellings: Every spelling of an area value in the user's saves
+            (`NormalizedWording.spellings`); the area matches any of them.
+            Empty means `value` alone. Other kinds compare values the
+            vocabulary already stores in one form, so they don't read it.
 
     Returns:
         The filter's predicates on the item and on one linked entity.
@@ -204,17 +211,18 @@ def filter_predicates(
     if isinstance(value, Near):
         return near_predicates(value)
     if search_filter.kind is FilterKind.AREA:
-        return area_predicates(str(value), search_filter.mention_field)
+        return area_predicates(spellings or (str(value),), search_filter.mention_field)
     if search_filter.kind is FilterKind.TEXT:
         return _text_predicates(search_filter.name, str(value), item_wide=item_wide)
     return _value_predicates(search_filter.name, value, item_wide=item_wide)
 
 
-def area_predicates(area: str, mention_field: str | None) -> FilterPredicates:
+def area_predicates(spellings: Sequence[str], mention_field: str | None) -> FilterPredicates:
     """Hold for an entity whose address has the area at any level, or a mention whose hint has it.
 
     Args:
-        area: The normalized area.
+        spellings: The normalized area in every spelling the user's saves
+            have it in, e.g. ("Kadıköy", "kadıköy"). At least one.
         mention_field: The key of a mention that holds where the post said it
             is. A mention with no linked entity holds when one part of that
             hint is the area (`area_hint_parts`). `None` if mentions never decide.
@@ -222,10 +230,11 @@ def area_predicates(area: str, mention_field: str | None) -> FilterPredicates:
     Returns:
         The predicates on one linked entity and on one mention without an entity.
     """
-    on_entity = or_(*(level == area for level in ADDRESS_LEVELS))
+    on_entity = or_(*(level.in_(spellings) for level in ADDRESS_LEVELS))
     if mention_field is None:
         return FilterPredicates(None, on_entity)
-    on_mention = literal(area, Text) == any_(area_hint_parts(mention_field))
+    parts = area_hint_parts(mention_field)
+    on_mention = or_(*(literal(area, Text) == any_(parts) for area in spellings))
     return FilterPredicates(None, on_entity, on_mention)
 
 

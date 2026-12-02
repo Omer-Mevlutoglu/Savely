@@ -16,7 +16,8 @@ more slots. The providers' rate limits set the real ceiling.
 (`saved_item.indexing_attempts`) across requeues. The last run marks the item
 `failed` as well as it can within its recording deadline. Each run continues
 after the steps that already finished (`app.pipeline.indexer`). Reading the
-payload and the item at the start is retried the same way.
+payload and the item at the start is retried the same way. Out of credits
+(HTTP 402) is never retried: the run marks the item `failed` and the job ends.
 
 **The stuck-item sweeper.** An arq cron in this worker runs
 `app.pipeline.recovery.sweeper` every `INDEXING_SWEEP_INTERVAL_SECONDS`. It repairs, from

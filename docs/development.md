@@ -441,12 +441,12 @@ Every saved item is understood once, when it is saved (`docs/ARCHITECTURE.md` §
 
 1. **Fetch:** download the media from the link the platform sent and keep a 360p copy, a still picture, or a smaller image. A reel shared by DM comes without a file, so it is indexed from its caption only. Nothing is ever read from a post's page.
 2. **Classify:** one decision-model call on the media, the caption and the collection hint: the built-in type (or none of them), and whether the post lists several things.
-3. **Speech-to-text:** ffprobe decides. A file without an audio track has no speech. A file with one is always transcribed, by the default model and then the fallback. A final transcript with fewer than `TRANSCRIPT_MIN_SPEECH_CHARACTERS` letters and digits counts as no speech; letters of every script count, and so do digits and the marks that combine with letters, while spaces, punctuation and symbols such as ♪ don't. A model that fails is never taken as silence: the job runs again.
+3. **Speech-to-text:** ffprobe decides. A file without an audio track has no speech. A file with one is always transcribed, by the default model and then the fallback. A final transcript with fewer than `TRANSCRIPT_MIN_SPEECH_CHARACTERS` letters and digits counts as no speech; letters of every script count, and so do digits and the marks that combine with letters, while spaces, punctuation and symbols such as ♪ don't. A model that fails is never taken as silence. If both models fail, or the default hears nothing and the fallback fails, the `transcribe` step is recorded as `failed` (with `outcome: failed` and the error) and the save **goes on without a transcript**, as for a reel with no speech; a successful empty or near-empty answer is recorded as `done` with `outcome: no_speech` instead. Out of credits (HTTP 402) is not a failed transcription: see below.
 4. **Extract:** the text model fills in the type's schema. When a type needs an entity and none was named, the escalation model watches the media.
 5. **Normalize:** open values (category, tags, cuisine, subject…) go through the shared vocabulary: exact hit, privacy gate, then match-or-new (§3.4).
 6. **Embed** the summary and transcript, mark the item `done`, and **confirm** by DM how it was saved, in the user's language, or in English while it isn't known.
 
-Each step's result is kept in `enrichment_run`, so a job that runs again continues where it stopped. A run that can't read its payload or item, or that passes `INDEXING_RUN_DEADLINE_SECONDS`, runs again too, and an ffmpeg or ffprobe run it was waiting for is stopped and reaped first. That deadline starts before the payload is read, so a slow start (for example, the user's row locked by "delete my data") uses the same budget as the steps. An item gets `INDEXING_MAX_TRIES` runs in all, a hard cap counted on the item across requeues and checked before each run starts; the last marks it `failed` as well as it can. Whatever a job couldn't write, the **stuck-item sweeper** repairs: an arq cron in the worker that, every `INDEXING_SWEEP_INTERVAL_SECONDS`, finds items still `pending` or `enriching` that no job has worked on for `INDEXING_STALE_AFTER_SECONDS`, and queues each again (tries left, payload still there) or marks it `failed`. An item marked `failed` that has a collection the user named gets one "Saved to …" message, from the indexer or the sweeper, whichever failed it (see [Collection names after a share](#collection-names-after-a-share)). It reads Postgres only, takes each owner's row lock with `SKIP LOCKED`, and is safe with several workers. The worker reads only the indexing queue; chat jobs wait in theirs. Logs hold, for each item, its type, whether it was escalated, and the cost of its model calls.
+Each step's result is kept in `enrichment_run`, so a job that runs again continues where it stopped. A run that can't read its payload or item, or that passes `INDEXING_RUN_DEADLINE_SECONDS`, runs again too, and an ffmpeg or ffprobe run it was waiting for is stopped and reaped first. That deadline starts before the payload is read, so a slow start (for example, the user's row locked by "delete my data") uses the same budget as the steps. An item gets `INDEXING_MAX_TRIES` runs in all, a hard cap counted on the item across requeues and checked before each run starts; the last marks it `failed` as well as it can. **Out of credits is never retried** (SAV-47): a `ModelCreditsError` (HTTP 402) from any model, including either speech-to-text model, is recorded on its step and marks the item `failed` on the run it happened in, whatever tries are left. The fallback speech model is not asked after the default's 402, the job is not run again, and the worker logs one error line, `saved_item_indexing_out_of_credits`, with the step, operation and model only. A run after a later step failed asks speech-to-text again if it had failed, because only finished steps are skipped. Whatever a job couldn't write, the **stuck-item sweeper** repairs: an arq cron in the worker that, every `INDEXING_SWEEP_INTERVAL_SECONDS`, finds items still `pending` or `enriching` that no job has worked on for `INDEXING_STALE_AFTER_SECONDS`, and queues each again (tries left, payload still there) or marks it `failed`. An item marked `failed` that has a collection the user named gets one "Saved to …" message, from the indexer or the sweeper, whichever failed it (see [Collection names after a share](#collection-names-after-a-share)). It reads Postgres only, takes each owner's row lock with `SKIP LOCKED`, and is safe with several workers. The worker reads only the indexing queue; chat jobs wait in theirs. Logs hold, for each item, its type, whether it was escalated, and the cost of its model calls.
 
 Run the worker on your machine (it reads `.env`, and needs ffmpeg, Postgres and Redis):
 
@@ -525,20 +525,20 @@ async with open_http_client(settings) as http_client:
 **What the results tell you**
 
 - **Decisions:** one answer per question, by key. A question the model refused, left out or answered unusably comes back as `Unanswered`; the others stay valid.
-- **Transcripts:** `model` is the model whose answer it is, and `attempts` lists every model that was asked. `language`, `segments` and `words` are `None` when the model did not return them, which is always the case for the fallback model. **An empty transcript is a result, not an error:** it means no model heard words. A **failure** is raised as `TranscriptionFailedError`, and only when both models failed. The full table is in [record 0010](decisions/0010-model-clients.md#speech-to-text-an-empty-transcript-is-a-result-a-failure-is-an-error).
+- **Transcripts:** `model` is the model whose answer it is, and `attempts` lists every model that was asked. `language`, `segments` and `words` are `None` when the model did not return them, which is always the case for the fallback model. **An empty transcript is a result, not an error:** it means no model heard words. A **failure** is raised as `TranscriptionFailedError`, and only when both models failed for a reason other than credits. **Out of credits** (HTTP 402) from either model is raised as `ModelCreditsError` itself: after the default's 402 the fallback is not asked, and a fallback's 402 is never wrapped in `TranscriptionFailedError` or turned into the default's empty transcript. The full table is in [record 0010](decisions/0010-model-clients.md#speech-to-text-an-empty-transcript-is-a-result-a-failure-is-an-error).
 - **Generation:** `structured` holds the parsed JSON when a schema was requested. `tool_calls` holds the calls with parsed arguments.
 - **Embeddings:** every vector has exactly `EMBEDDING_DIMENSION` components, or the call raises `EmbeddingDimensionError`.
 
-**Errors** are all subclasses of `ModelError` ([`app/models/errors.py`](../app/models/errors.py)). A call that times out, is rate-limited or hits a server error is retried with a doubling wait (`OPENROUTER_MAX_ATTEMPTS`, `OPENROUTER_RETRY_*`); anything else fails at once.
+**Errors** are all subclasses of `ModelError` ([`app/models/errors.py`](../app/models/errors.py)). A call that times out, is rate-limited or hits a server error is retried with a doubling wait (`OPENROUTER_MAX_ATTEMPTS`, `OPENROUTER_RETRY_*`); anything else fails at once. An HTTP 402 (`ModelCreditsError`) gets one attempt, and nothing above the transport retries it: not the speech-to-text fallback, not the indexing job.
 
 | Error | Meaning |
 |---|---|
-| `ModelRequestError` | The request was rejected. Subclasses: `ModelAuthenticationError` (key refused), `ModelCreditsError` (out of credits) |
+| `ModelRequestError` | The request was rejected. Subclasses: `ModelAuthenticationError` (key refused), `ModelCreditsError` (out of credits; never retried, and it fails the item at once) |
 | `ModelRateLimitError`, `ModelUnavailableError` | Still rate-limited, or timeouts and server errors, after the last attempt |
 | `ProviderRouteUnavailableError` | The pinned provider cannot serve the call, and no other provider is allowed |
 | `ProviderPinViolationError` | The reply does not prove that the pinned provider, and only it, served it. The reply is discarded |
 | `ModelResponseError` | The answer was unusable. Subclasses: `SchemaOutputError`, `EmbeddingDimensionError` |
-| `TranscriptionFailedError` | Both speech-to-text models failed |
+| `TranscriptionFailedError` | Both speech-to-text models failed, neither with a 402. The pipeline records a failed `transcribe` step and saves the item without a transcript |
 
 **Nothing private is logged.** Logs and error messages hold the operation, the model, the HTTP status and the attempt number. They never hold the key, a caption, a transcript, a message, media, or a provider's own error text.
 
@@ -552,9 +552,11 @@ TEXT_MODEL_PROVIDER_NAME=CoreWeave    # the name OpenRouter reports for it in ro
 ```
 
 - **Every request allows only that endpoint:** `provider: {"only": [slug], "order": [slug], "allow_fallbacks": false}`.
-- **Every reply must prove where it was served.** Each request sends `X-OpenRouter-Metadata: enabled`, and OpenRouter then adds `openrouter_metadata` to the reply. The reply is used only if exactly one endpoint is `selected`, it is the pinned provider with the configured model, and every attempt the router made went to that provider. After more than one attempt the history must be complete (one entry per attempt, the last one successful), or the earlier attempts are unidentified. Anything else (no metadata, malformed or ambiguous metadata, a missing or invalid attempt number, missing or incomplete history, another provider, a top-level `provider` field that disagrees) discards the reply with `ProviderPinViolationError`. Another provider listed only as an unselected candidate is fine: it was considered, not called.
+- **Every reply must prove where it was served.** Each request sends `X-OpenRouter-Metadata: enabled`, and OpenRouter then adds `openrouter_metadata` to the reply. The reply is used only if exactly one endpoint is `selected`, it is the pinned provider with the configured model (see dated ids below), and every attempt the router made went to that provider and model. After more than one attempt the history must be complete (one entry per attempt, the last one successful), or the earlier attempts are unidentified. Anything else (no metadata, malformed or ambiguous metadata, a missing or invalid attempt number, missing or incomplete history, another provider, a top-level `provider` field that disagrees) discards the reply with `ProviderPinViolationError`. Another provider listed only as an unselected candidate is fine: it was considered, not called.
 - **Cache replays are refused.** OpenRouter strips the metadata from them, so they can't be proven. Keep response caching off for the text model.
 - **No route means an error, never another host.** If the endpoint cannot serve a call (OpenRouter answers 404 or 503; a 503 is retried first), `generate` raises `ProviderRouteUnavailableError`.
+- **Dated model ids** (SAV-50, [record 0010](decisions/0010-model-clients.md#dated-model-ids-sav-50)). OpenRouter can name the served model by its dated snapshot (`deepseek/deepseek-v4.1-flash-20260910`) while the request asked for the routable id (`deepseek/deepseek-v4.1-flash`). The served id counts as the configured model only when it is exactly `TEXT_MODEL`, or, when `TEXT_MODEL` is undated, the `canonical_slug` of `TEXT_MODEL`'s own model record (`GET {OPENROUTER_BASE_URL}/model/{TEXT_MODEL}`, whose `id` is "the routable slug used in API requests"). `app/models/openrouter/catalog.py` reads that record when a reply needs it, keeps the link for the life of the process, and fails closed: a record it cannot read discards the reply with `ProviderPinViolationError`. No spelling rule accepts an id: another date, a suffix or another letter case is refused.
+- **Configure the undated id.** `.env.example` has `TEXT_MODEL=deepseek/deepseek-v4.1-flash`, which follows OpenRouter's current snapshot through the record. A dated `TEXT_MODEL` (last part eight digits, `...-20260910`) is a pinned snapshot: it is matched exactly, its record is never read, and it breaks when OpenRouter moves to a newer snapshot. A local `.env` switched to the dated id as the 24 Nov workaround goes back to the undated id.
 
 **Why CoreWeave** (evidence read on 17 Nov 2026; the full comparison is in [record 0010](decisions/0010-model-clients.md#the-provider-that-serves-deepseek)):
 
@@ -562,7 +564,7 @@ TEXT_MODEL_PROVIDER_NAME=CoreWeave    # the name OpenRouter reports for it in ro
 - CoreWeave's own list of all its availability zones has 60 zones in the United States, Canada and Europe, and none in China or elsewhere in Asia.
 - CoreWeave lists DeepSeek V4.1 Flash among its hosted models, and OpenRouter's endpoint supports JSON-schema output and tool calls.
 
-No page says which zone serves the endpoint, and **no live call has confirmed the route yet**. The choice is waiting for the owner's confirmation. To change the provider, change both variables and add the new provider's serving-region evidence to a decision record. A company's home country alone is not evidence.
+No page says which zone serves the endpoint. The owner-run live check at `b72c3716a959aae3167a097511de6e47ca159739` (28 Nov 2026, SAV-50) confirmed the route for one pinned chat completion: it was served by `CoreWeave` through `coreweave/fp8`, with the selected endpoint naming the dated id and the record linking it. The serving zone is still unproven, and the choice is waiting for the owner's confirmation. To change the provider, change both variables and add the new provider's serving-region evidence to a decision record. A company's home country alone is not evidence.
 
 ### Model settings
 
@@ -576,7 +578,7 @@ The model clients read these variables through `ModelSettings` in [`app/config/m
 | `OPENROUTER_MAX_ATTEMPTS` | How often one call is tried in total when it times out, is rate-limited or hits a server error. At least 1 |
 | `OPENROUTER_RETRY_BASE_DELAY_SECONDS`, `OPENROUTER_RETRY_MAX_DELAY_SECONDS` | The wait before the second try, which doubles each time, and the longest wait |
 | `DECISION_MODEL`, `DECISION_TIMEOUT_SECONDS` | Decision model id (`google/gemini-decision-1`) and the time limit of one request |
-| `TEXT_MODEL`, `TEXT_TIMEOUT_SECONDS` | Text model id (`deepseek/deepseek-v4.1-flash`) and the time limit of one request |
+| `TEXT_MODEL`, `TEXT_TIMEOUT_SECONDS` | Text model id (`deepseek/deepseek-v4.1-flash`, undated: see [dated model ids](#the-deepseek-provider-pin)) and the time limit of one request, which also bounds the model-record read |
 | `TEXT_MODEL_PROVIDER` | The one provider endpoint that may serve the text model, as an OpenRouter slug (`coreweave/fp8`). Must be hosted outside China. See [The DeepSeek provider pin](#the-deepseek-provider-pin) |
 | `TEXT_MODEL_PROVIDER_NAME` | The name OpenRouter reports for that provider in a reply's routing metadata (`CoreWeave`). A reply not proven to come from it is discarded |
 | `ESCALATION_MODEL`, `ESCALATION_TIMEOUT_SECONDS` | Video model id (`google/gemini-2.5-flash`) and the time limit of one request |
@@ -635,6 +637,19 @@ Each test id names the language, the expected route and the text (`[ja-question-
 
 Post on SAV-39: the tested SHA (and SAV-38's head it contains), the decision model and endpoint (`DECISION_MODEL`, `OPENROUTER_DECISIONS_URL`), the threshold, the accuracy overall and per language, and every wrong route with its probability. Post SAV-38's results on SAV-38.
 
+### Live place extraction check
+
+`tests/live/test_place_extraction_live.py` checks that the **real text model** leaves a place's name empty when the post doesn't name the venue, instead of writing the area there (SAV-49, decision record 0017, "Update"). It runs the production extraction (`PIPELINE_PROMPTS`, the place schema, `EXTRACTION_TEMPERATURE` and `EXTRACTION_MAX_OUTPUT_TOKENS` from `.env.example`) on synthetic captions: five that place a venue without naming it, in Turkish, English, Spanish, Japanese and Arabic ("Kadıköy'de yediğim en iyi lazanya…"), which must come back with a null name and the area as a hint; and four that name it ("Lucali in Carroll Gardens, Brooklyn…"), which must keep the name. It needs no database and calls no other model. A run costs a fraction of a cent.
+
+Like the other checks it is opt-in, never runs in CI (`tests/live/test_place_extraction_live_gate.py` checks this offline) and is skipped without the live switch and the key. The owner runs it locally, never in an agent's worktree:
+
+```bash
+set -a; source .env; set +a      # needs the OPENROUTER_* and TEXT_* model settings
+LIVE_MODEL_TESTS=1 pytest tests/live/test_place_extraction_live.py -v --log-cli-level=INFO
+```
+
+Each case logs an `unnamed_place_case` or `named_place_case` line with the names and hints the model wrote. Post the tested SHA, the text model (`TEXT_MODEL`), the passed cases out of nine per language, and every failure line on SAV-49.
+
 ## Content types
 
 Every saved post gets an open **category** and **tags**, written by the text model in plain words and in any language ("restaurant", "car review", "ギターレッスン"). Nothing is picked from a list in code, and nothing is tied to a city, a country or a language (decision record 0005, SAV-26).
@@ -643,7 +658,7 @@ A **built-in type** exists only where a kind of post gets extra behaviour: more 
 
 | Built-in type | Fields added to the schema | Resolver | Extra search filters |
 |---|---|---|---|
-| `place` | per venue: `name`, `area_hint`, `cuisine` | `google_places` (Phase 2) | `area` (the entity's address, or the mention's `area_hint`), `near`, `open_now`, `cuisine`, `price` |
+| `place` | per venue: `name` (null when the post doesn't name the venue), `area_hint`, `cuisine` | `google_places` (Phase 2) | `area` (the entity's address, or the mention's `area_hint`), `near`, `open_now`, `cuisine`, `price` |
 | `movie` (also series) | per title: `title`, `year_hint` | `tmdb` (Phase 2) | `genre`, `year`, `streaming`, `watched` |
 | `study` | `subject`, `topic`, `format`, `key_points`, `resources`, `exam` | none | `subject`, `topic`, `format`, `exam` |
 | *(no built-in type)* | none: `summary`, `category` and `tags` only | none | none |
@@ -719,7 +734,7 @@ result.availability_gaps   # (movie, country) rows to fetch or refresh (SAV-15)
 ```
 
 1. **Check** the query against the content types: an unknown type or filter, or a value of the wrong kind, raises `SearchQueryError`. A streaming filter without the user's country raises `CountryRequiredError`, so the agent asks once.
-2. **Normalize** what the user wrote to a value in **their own** saves: an exact hit (their value, or a canonical value or verified alias in the vocabulary) needs no model call; otherwise Gemini Decision 1 picks one of their values or "none of these". No other user's values are ever read, and search never writes to the vocabulary.
+2. **Normalize** what the user wrote to a value in **their own** saves: an exact hit (their value, or a canonical value or verified alias in the vocabulary) needs no model call; otherwise Gemini Decision 1 picks one of their values or "none of these". An area is compared with full Unicode case folding, with dotted and dotless i alike, and an area saved in several spellings ("Kadıköy" and "kadıköy") is offered once and matched in all of them; collections, categories, tags and other filters keep one exact value. No other user's values are ever read, and search never writes to the vocabulary.
 3. **L0:** SQL/PostGIS filters, then pgvector ranking by the query text. The type's filters must all hold on the same place or title of a list post. Without a text, places near a point come nearest first, and everything else newest first.
 4. **L1:** if the embedding or the vector search fails, the same filters plus Postgres full-text search on the caption, summary and transcript.
 5. **L2:** with fewer than `SEARCH_MIN_RESULTS` results, a district or neighbourhood of a linked place widens to its city for linked places (mentions without an entity keep matching the area as written), tags and the type's other filters are dropped (a keyword match from L1 is kept), and items that are not fully indexed yet are searched by the words of the query. The result lists what was relaxed.
