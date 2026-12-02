@@ -178,7 +178,9 @@ async def test_a_silent_reel_skips_speech_to_text_and_escalates_to_the_video_mod
     # Text model, escalation, and three decisions: the type, and the privacy gate
     # of the new category and tag. The fake embedder reports no charge.
     assert indexed.cost_usd == pytest.approx(0.0002 + 0.004 + 3 * 0.0001)
-    assert indexed.unpriced_model_calls == 3
+    # The fake embedder's unpriced calls: one for normalization's new category and
+    # tag together, one for the item.
+    assert indexed.unpriced_model_calls == 2
     assert indexed.type == "place"
 
 

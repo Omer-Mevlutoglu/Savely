@@ -374,6 +374,7 @@ def pipeline_settings(**overrides: object) -> PipelineSettings:
         "vocab_max_value_length": 40,
         "vocab_phone_min_digits": 7,
         "vocab_match_candidates": 3,
+        "vocab_normalize_concurrency": 4,
         "indexing_concurrency": 1,
         "indexing_max_tries": 3,
         "indexing_retry_delay_seconds": 0.01,
