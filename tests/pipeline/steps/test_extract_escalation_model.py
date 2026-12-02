@@ -4,7 +4,9 @@ The live pipeline never calls it. These tests pin it to the request `extract` se
 """
 
 import uuid
+from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -12,9 +14,15 @@ from app.models.base import Image, Message, Video
 from app.models.errors import ModelUnavailableError
 from app.models.fakes import FakeGenerator
 from app.pipeline.media.storage import LocalMediaStore
-from app.pipeline.steps.extract import Escalation, ExtractionOutputError, Extractor, PostText
+from app.pipeline.steps.extract import (
+    SAVE_NOTE_FIELD,
+    Escalation,
+    ExtractionOutputError,
+    Extractor,
+    PostText,
+)
 from app.pipeline.steps.fetch import MediaKind, StoredMedia
-from app.types.base import Extraction
+from app.types.base import EntityExtraction, Extraction
 from app.types.registry import CONTENT_TYPES
 from tests.pipeline.support import (
     ESCALATION_MODEL,
@@ -28,6 +36,18 @@ from tests.pipeline.support import (
 POST = PostText(caption="synthetic caption", collection="Food", transcript="synthetic words")
 VIDEO = Video(data=b"synthetic video", mime_type="video/mp4")
 ESCALATION_SYSTEM = TEST_PROMPTS.extraction_system + "\n\n" + TEST_PROMPTS.escalation_system
+
+
+def fields(schema: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    return dict(schema["properties"]), list(schema["required"])
+
+
+def assert_type_schema_with_save_note(sent: Mapping[str, Any], schema: type[Extraction]) -> None:
+    """The schema sent is the type's, with the save note `extract` adds to every type's."""
+    properties, required = fields(sent)
+    assert required.pop() == SAVE_NOTE_FIELD
+    del properties[SAVE_NOTE_FIELD]
+    assert (properties, required) == fields(schema.model_json_schema())
 
 
 def extractor(tmp_path: Path, text: FakeGenerator, escalation: FakeGenerator) -> Extractor:
@@ -51,19 +71,19 @@ async def test_only_the_escalation_model_gets_the_wording_post_media_and_schema(
     )
 
     extraction, model, costs = await extractor(tmp_path, text, escalation).ask_escalation_model(
-        "place", POST, [VIDEO]
+        "place", POST, [VIDEO], note_language="ar"
     )
 
     assert text.requests == []
     (request,) = escalation.requests
     assert request.messages[0] == Message(role="system", content=ESCALATION_SYSTEM)
     assert request.messages[1].content == [
-        "collection=Food\ncaption=synthetic caption\ntranscript=synthetic words",
+        "note_language=ar\ncollection=Food\ncaption=synthetic caption\ntranscript=synthetic words",
         VIDEO,
     ]
     assert request.output_schema is not None
-    assert (
-        request.output_schema.schema == CONTENT_TYPES.extraction_schema("place").model_json_schema()
+    assert_type_schema_with_save_note(
+        request.output_schema.schema, CONTENT_TYPES.extraction_schema("place")
     )
     assert (request.temperature, request.max_output_tokens) == (0.0, 800)
     assert extraction.model_dump(mode="json")["entities"][0]["name"] == "Example Roasters"
@@ -78,7 +98,7 @@ async def test_frames_go_to_the_model_in_order_after_the_text(tmp_path: Path) ->
     escalation = FakeGenerator([structured_reply(place_extraction(), model=ESCALATION_MODEL)])
 
     await extractor(tmp_path, FakeGenerator([]), escalation).ask_escalation_model(
-        "place", POST, frames
+        "place", POST, frames, note_language=None
     )
 
     assert escalation.requests[0].messages[1].content[1:] == frames
@@ -89,12 +109,13 @@ async def test_a_post_without_a_type_gets_the_shared_schema(tmp_path: Path) -> N
 
     extraction, _, _ = await extractor(
         tmp_path, FakeGenerator([]), escalation
-    ).ask_escalation_model(None, POST, [VIDEO])
+    ).ask_escalation_model(None, POST, [VIDEO], note_language=None)
 
     output_schema = escalation.requests[0].output_schema
     assert output_schema is not None
-    assert output_schema.schema == Extraction.model_json_schema()
-    assert type(extraction) is Extraction
+    assert_type_schema_with_save_note(output_schema.schema, Extraction)
+    assert isinstance(extraction, Extraction)
+    assert not isinstance(extraction, EntityExtraction)
 
 
 async def test_a_reply_that_breaks_the_schema_is_an_output_error(tmp_path: Path) -> None:
@@ -102,7 +123,7 @@ async def test_a_reply_that_breaks_the_schema_is_an_output_error(tmp_path: Path)
 
     with pytest.raises(ExtractionOutputError):
         await extractor(tmp_path, FakeGenerator([]), escalation).ask_escalation_model(
-            "place", POST, [VIDEO]
+            "place", POST, [VIDEO], note_language=None
         )
 
 
@@ -116,7 +137,7 @@ async def test_a_failed_call_is_raised_as_it_is(tmp_path: Path) -> None:
 
     with pytest.raises(ModelUnavailableError):
         await extractor(tmp_path, FakeGenerator([]), FakeGenerator([failure])).ask_escalation_model(
-            "place", POST, [VIDEO]
+            "place", POST, [VIDEO], note_language=None
         )
 
 
@@ -139,9 +160,12 @@ async def test_its_request_is_exactly_the_one_extract_sends_to_the_video_model(
         store,
         temperature=0.0,
         max_output_tokens=800,
-    ).extract("place", POST, stored)
+    ).extract("place", POST, stored, note_language="ar")
     await extractor(tmp_path, FakeGenerator([]), alone).ask_escalation_model(
-        "place", POST, [Video(data=b"synthetic video", mime_type=stored.mime_type or "")]
+        "place",
+        POST,
+        [Video(data=b"synthetic video", mime_type=stored.mime_type or "")],
+        note_language="ar",
     )
 
     assert result.escalation is Escalation.FOUND
@@ -152,9 +176,11 @@ async def test_a_type_without_a_resolver_can_be_asked_too(tmp_path: Path) -> Non
     escalation = FakeGenerator([structured_reply(study_extraction(), model=ESCALATION_MODEL)])
 
     await extractor(tmp_path, FakeGenerator([]), escalation).ask_escalation_model(
-        "study", POST, [VIDEO]
+        "study", POST, [VIDEO], note_language=None
     )
 
     output_schema = escalation.requests[0].output_schema
     assert output_schema is not None
-    assert output_schema.schema == CONTENT_TYPES.extraction_schema("study").model_json_schema()
+    assert_type_schema_with_save_note(
+        output_schema.schema, CONTENT_TYPES.extraction_schema("study")
+    )
