@@ -4,9 +4,7 @@ The live pipeline never calls it. These tests pin it to the request `extract` se
 """
 
 import uuid
-from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -14,19 +12,14 @@ from app.models.base import Image, Message, Video
 from app.models.errors import ModelUnavailableError
 from app.models.fakes import FakeGenerator
 from app.pipeline.media.storage import LocalMediaStore
-from app.pipeline.steps.extract import (
-    SAVE_NOTE_FIELD,
-    Escalation,
-    ExtractionOutputError,
-    Extractor,
-    PostText,
-)
+from app.pipeline.steps.extract import Escalation, ExtractionOutputError, Extractor, PostText
 from app.pipeline.steps.fetch import MediaKind, StoredMedia
 from app.types.base import EntityExtraction, Extraction
 from app.types.registry import CONTENT_TYPES
 from tests.pipeline.support import (
     ESCALATION_MODEL,
     TEST_PROMPTS,
+    assert_type_schema_with_save_note,
     open_extraction,
     place_extraction,
     structured_reply,
@@ -36,18 +29,6 @@ from tests.pipeline.support import (
 POST = PostText(caption="synthetic caption", collection="Food", transcript="synthetic words")
 VIDEO = Video(data=b"synthetic video", mime_type="video/mp4")
 ESCALATION_SYSTEM = TEST_PROMPTS.extraction_system + "\n\n" + TEST_PROMPTS.escalation_system
-
-
-def fields(schema: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
-    return dict(schema["properties"]), list(schema["required"])
-
-
-def assert_type_schema_with_save_note(sent: Mapping[str, Any], schema: type[Extraction]) -> None:
-    """The schema sent is the type's, with the save note `extract` adds to every type's."""
-    properties, required = fields(sent)
-    assert required.pop() == SAVE_NOTE_FIELD
-    del properties[SAVE_NOTE_FIELD]
-    assert (properties, required) == fields(schema.model_json_schema())
 
 
 def extractor(tmp_path: Path, text: FakeGenerator, escalation: FakeGenerator) -> Extractor:
