@@ -324,6 +324,38 @@ class Extractor:
             ) from None
         return extraction, result.model, CallCosts().add(result.cost_usd)
 
+    async def ask_escalation_model(
+        self, type_name: str | None, post: PostText, media: list[Video | Image]
+    ) -> tuple[Extraction, str, CallCosts]:
+        """Send only the escalation request, for any type, with the media given.
+
+        This is the request `extract` sends to the video model, word for word:
+        the same wording, the type's schema and the same settings. Unlike
+        `extract`, it runs for every type, also one without a resolver or none,
+        and takes the media directly, so the video-model comparison
+        (`scripts/spikes/video_models`, SAV-61) can send any post. The live
+        pipeline doesn't call it; a test keeps its request equal to `extract`'s.
+
+        Args:
+            type_name: The built-in type, or `None` for a post without one.
+            post: The text the model reads next to the media.
+            media: What the model looks at, in order: the video or the image,
+                or frames of a video for a model that takes no video.
+
+        Returns:
+            The checked extraction, the model that answered, and the call's charge.
+
+        Raises:
+            ModelError: If the call failed, or its reply didn't follow the schema.
+            UnknownContentTypeError: If `type_name` is not a registered type.
+        """
+        return await self._ask(
+            self._escalation_generator,
+            self._prompts.extraction_system + _SECTION_BREAK + self._prompts.escalation_system,
+            [self._input_text(post), *media],
+            self._registry.extraction_schema(type_name),
+        )
+
 
 def _has_informative_mention(extraction: Extraction) -> bool:
     """Whether the extraction lists a mention with at least one field that is not null."""

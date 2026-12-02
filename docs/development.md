@@ -558,14 +558,14 @@ The worker reads `Settings`, `ModelSettings`, `MessengerSettings` and `PipelineS
 
 ## Models
 
-Every model call goes through [OpenRouter](https://openrouter.ai) with one key, and every model sits behind a small interface in [`app/models/base.py`](../app/models/base.py). Which model serves a role is a setting, so a model is swapped in `.env` without a code change. The choices and their measurements are in decision record 0008 (SAV-7); how the clients work is in [0010](decisions/0010-model-clients.md).
+Every model call goes through [OpenRouter](https://openrouter.ai) with one key, and every model sits behind a small interface in [`app/models/base.py`](../app/models/base.py). Which model serves a role is a setting, so a model is swapped in `.env` without a code change. The choices and their measurements are in decision record 0008 (SAV-7), and the escalation model's in [0022](decisions/0022-video-model.md) (SAV-61); how the clients work is in [0010](decisions/0010-model-clients.md).
 
 | Interface | Role | Model (setting) | Endpoint |
 |---|---|---|---|
 | `Classifier.decide` | Fixed decisions: typed questions answered with probabilities | `google/gemini-decision-1` (`DECISION_MODEL`) | `POST /api/alpha/decisions`, its own contract, not chat completions |
 | `Transcriber.transcribe` | Speech-to-text | `microsoft/mai-transcribe-2` (`TRANSCRIPTION_MODEL`), then `openai/gpt-transcribe` (`TRANSCRIPTION_FALLBACK_MODEL`) | `POST /api/v1/audio/transcriptions` |
 | `Generator.generate` | Extraction and the response agent: text, JSON that follows a schema, tool calls | `deepseek/deepseek-v4.1-flash` (`TEXT_MODEL`), pinned to one provider | `POST /api/v1/chat/completions` |
-| `Generator.generate` | Escalation: watch the video when the text gave no entity | `google/gemini-2.5-flash` (`ESCALATION_MODEL`) | `POST /api/v1/chat/completions`, with the video inline |
+| `Generator.generate` | Escalation: watch the video when the text gave no entity | `google/gemini-3.5-flash-lite` (`ESCALATION_MODEL`) | `POST /api/v1/chat/completions`, with the video inline |
 | `Embedder.embed` | Embeddings | `openai/text-embedding-3-large` (`EMBEDDING_MODEL`) at `EMBEDDING_DIMENSION` | `POST /api/v1/embeddings` |
 
 ```python
@@ -650,7 +650,7 @@ The model clients read these variables through `ModelSettings` in [`app/config/m
 | `TEXT_MODEL`, `TEXT_TIMEOUT_SECONDS` | Text model id (`deepseek/deepseek-v4.1-flash`, undated: see [dated model ids](#the-deepseek-provider-pin)) and the time limit of one request, which also bounds the model-record read |
 | `TEXT_MODEL_PROVIDER` | The one provider endpoint that may serve the text model, as an OpenRouter slug (`coreweave/fp8`). Must be hosted outside China. See [The DeepSeek provider pin](#the-deepseek-provider-pin) |
 | `TEXT_MODEL_PROVIDER_NAME` | The name OpenRouter reports for that provider in a reply's routing metadata (`CoreWeave`). A reply not proven to come from it is discarded |
-| `ESCALATION_MODEL`, `ESCALATION_TIMEOUT_SECONDS` | Video model id (`google/gemini-2.5-flash`) and the time limit of one request |
+| `ESCALATION_MODEL`, `ESCALATION_TIMEOUT_SECONDS` | Video model id (`google/gemini-3.5-flash-lite`, chosen in record 0022) and the time limit of one request |
 | `TRANSCRIPTION_MODEL`, `TRANSCRIPTION_RESPONSE_FORMAT` | Default speech-to-text model (`microsoft/mai-transcribe-2`) and its response format: `verbose_json` (with language and timestamps) or `json` |
 | `TRANSCRIPTION_FALLBACK_MODEL`, `TRANSCRIPTION_FALLBACK_RESPONSE_FORMAT` | The model asked when the default fails or returns no words (`openai/gpt-transcribe`, which only accepts `json`) |
 | `TRANSCRIPTION_TIMEOUT_SECONDS` | Time limit of one transcription request, for either model |
