@@ -110,6 +110,7 @@ from app.agent.replies.answers import AnswerMessages, AnswerSender, DeliveryRepo
 from app.agent.replies.deletion import confirms_deletion
 from app.agent.replies.messenger import MessengerError
 from app.agent.replies.templates import (
+    FALLBACK_LANGUAGE,
     ReplyWording,
     ReplyWordingUnavailableError,
     collection_confirmation,
@@ -136,7 +137,6 @@ from app.models.errors import (
     ModelRateLimitError,
     ModelUnavailableError,
 )
-from app.pipeline.steps.confirm import FALLBACK_LANGUAGE
 
 logger = logging.getLogger(__name__)
 

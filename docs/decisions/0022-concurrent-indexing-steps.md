@@ -1,4 +1,4 @@
-# 0021: Independent indexing work runs at the same time
+# 0022: Independent indexing work runs at the same time
 
 - Status: proposed with SAV-65; it takes effect when SAV-65's pull request is merged. The design is Muhammed's, approved on 2 Dec 2026 as step 1 of 3 of SAV-40's speed work (SAV-65's description).
 - Date: 2026-12-02
