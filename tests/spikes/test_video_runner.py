@@ -51,6 +51,7 @@ from tests.spikes.video_support import (
     REPLY_COST,
     TYPE_COST,
     VIDEO_SECONDS,
+    Answer,
     FakeMediaReader,
     FakeOpenRouter,
     case_line,
@@ -346,7 +347,9 @@ async def test_an_all_invalid_run_reaches_the_ledger_and_the_cost_summary(
     assert {attempt.failed_step for attempt in attempts} == {Step.EXTRACTION}
     assert {attempt.calls[1].charge for attempt in attempts} == {charge}
     assert summary.estimated_charges == at_estimate
-    assert summary.type_correct.count == 3
+    # The type was right, but an attempt that ends invalid earns no type credit.
+    assert summary.type_correct.count == 0
+    assert {attempt.inferred_type for attempt in attempts} == {"place"}
     if measured_attempts:
         assert summary.mean_cost_usd == pytest.approx(TYPE_COST + INVALID_CHARGE)
         assert ledger.returned_usd == pytest.approx(3 * (TYPE_COST + INVALID_CHARGE))
@@ -407,3 +410,50 @@ async def test_a_name_check_on_a_generic_answer_waits_for_a_person(tmp_path: Pat
 
     assert attempt.score is not None
     assert attempt.score.hallucinated_name is NameCheck.PENDING
+
+
+@pytest.mark.parametrize(
+    "extraction_reply",
+    [
+        lambda request, body: fixture_reply({"summary": "s", "category": "c"}),
+        lambda request, body: httpx.Response(503, json={"error": {"code": 503}}),
+    ],
+    ids=["invalid-extraction", "http-failure"],
+)
+async def test_a_right_type_before_a_failed_extraction_earns_no_type_credit(
+    tmp_path: Path, extraction_reply: Answer
+) -> None:
+    case = labelled_case(tmp_path)
+
+    attempts = await compare(
+        tmp_path, FakeOpenRouter(extraction_reply), [VIDEO_MODEL], cases=[case], runs=3
+    )
+    summary = summarize(VIDEO_MODEL.model_id, [case], attempts)
+
+    assert {attempt.inferred_type for attempt in attempts} == {"place"}
+    assert {attempt.failed_step for attempt in attempts} == {Step.EXTRACTION}
+    assert summary.type_correct.count == 0
+
+
+async def test_a_type_answer_with_an_extra_field_is_invalid_and_ends_the_attempt(
+    tmp_path: Path,
+) -> None:
+    fake = FakeOpenRouter(
+        type_reply=lambda request, body: fixture_reply(
+            {"type": "place", "extra": "schema-invalid"}, cost=TYPE_COST
+        )
+    )
+    ledger = SpendLedger(cap_usd=GENEROUS_CAP, spent_before_usd=0.0)
+
+    (attempt,) = await compare(tmp_path, fake, [VIDEO_MODEL], ledger=ledger)
+
+    assert attempt.outcome is AttemptOutcome.INVALID_OUTPUT
+    assert attempt.failed_step is Step.TYPE
+    assert attempt.inferred_type is None
+    assert fake.extraction_bodies() == []
+    assert len(fake.requests) == 1
+    assert [(call.step, call.charge, call.cost_usd) for call in attempt.calls] == [
+        (Step.TYPE, ChargeSource.MEASURED, TYPE_COST)
+    ]
+    assert ledger.returned_usd == pytest.approx(TYPE_COST)
+    assert ledger.unconfirmed_usd == 0.0

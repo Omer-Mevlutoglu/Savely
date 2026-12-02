@@ -42,7 +42,7 @@ The catalog lists modalities per model, not per endpoint, so it cannot show whic
 The label is never sent, and the requests are the same whatever it says; it is read only after both calls, to score. Each case goes to each model 3 times, with no retry. The settings are production's, from `.env.example`. Models without audio still get the speech through the transcript. **DeepSeek gets 8 separate JPEG frames**, each the first frame at or after the middle of one of 8 equal stretches of the video, at most 720 px tall. A real-ffmpeg regression checks this: a 16-second clip gives 1, 3, …, 15 s.
 
 **Scores per model:**
-- type correct;
+- type correct, credited only to answered attempts;
 - named thing correct;
 - hallucinated names: automatic for answers with mentions; for free text, judged by hand offline and reported as pending until then;
 - category correct;

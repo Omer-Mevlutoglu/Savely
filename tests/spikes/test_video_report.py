@@ -104,7 +104,9 @@ def test_failures_count_as_wrong_and_each_rate_has_its_own_base() -> None:
     summary = summarize(MODEL, [NAMED, UNNAMED], ATTEMPTS)
 
     assert summary.attempts == 6
-    assert summary.type_correct == Rate(5, 6)
+    # Only answered attempts earn type credit: run 3 of 'named' failed, run 2 of 'unnamed'
+    # was invalid, and run 1 of 'unnamed' picked another type.
+    assert summary.type_correct == Rate(3, 6)
     assert summary.name_correct == Rate(2, 3)
     assert summary.area_correct == Rate(2, 3)
     assert summary.category_correct == Rate(2, 6)
@@ -147,12 +149,12 @@ def test_the_report_has_a_row_per_model_the_cases_and_the_failures() -> None:
 
     report = render_report(CANDIDATE_MODELS, [NAMED, UNNAMED], ATTEMPTS, info)
 
-    assert f"| `{MODEL}` (baseline) | 5/6 (83%) | 2/3 (67%) | 2/2 (100%) |" in report
+    assert f"| `{MODEL}` (baseline) | 3/6 (50%) | 2/3 (67%) | 2/2 (100%) |" in report
     assert "| $0.00300 | 2 / 1 | 0/2 (0%) | Google AI Studio |" in report
     for model in CANDIDATE_MODELS[1:]:
         assert f"| `{model.model_id}` | n/a |" in report
-    assert "| named | place | Example Roasters | T 3/3, N 2/3, C 2/3, A 2/3, F 1 |" in report
-    assert "| unnamed | place | none | T 2/3, H 2/3, C 0/3, F 1 |" in report
+    assert "| named | place | Example Roasters | T 2/3, N 2/3, C 2/3, A 2/3, F 1 |" in report
+    assert "| unnamed | place | none | T 1/3, H 2/3, C 0/3, F 1 |" in report
     assert "| named | `google/gemini-3.5-flash-lite` | 3 | extraction | error |" in report
     assert "ModelUnavailableError: HTTP 503" in report
     assert "stopped early" in report
@@ -203,3 +205,18 @@ def test_the_spending_section_counts_each_kind_of_charge_and_explains_reconcilin
     assert "- Calls whose reply carried no usage (unknown): 1" in spending
     assert "not JSON): 1" in spending
     assert "activity page" in spending
+
+
+@pytest.mark.parametrize("outcome", [AttemptOutcome.INVALID_OUTPUT, AttemptOutcome.ERROR])
+def test_a_right_type_before_a_failed_extraction_earns_no_type_credit(
+    outcome: AttemptOutcome,
+) -> None:
+    attempts = [attempt("named", run, outcome) for run in (1, 2, 3)]
+    info = RunInfo(prompts_version="v", runs_per_case=3, spend_lines=(), finished=True)
+
+    summary = summarize(MODEL, [NAMED], attempts)
+    report = render_report(CANDIDATE_MODELS, [NAMED], attempts, info)
+
+    assert {item.inferred_type for item in attempts} == {"place"}
+    assert summary.type_correct == Rate(0, 3)
+    assert "| named | place | Example Roasters | T 0/3, N 0/3, C 0/3, A 0/3, F 3 |" in report

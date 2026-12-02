@@ -3,8 +3,10 @@
 **How the rates are counted.** Every rate is over the attempts it applies to,
 and an attempt that failed or gave an invalid answer counts as wrong:
 
-- type correct: the type the candidate picked equals the label's, over every
-  attempt (an attempt whose type step failed picked nothing);
+- type correct: the attempt was answered and the type the candidate picked
+  equals the label's, over every attempt. A right type followed by a failed or
+  invalid extraction earns no credit; the picked type is still kept for the
+  failures table and `report.json`;
 - the named thing: over cases whose label names one;
 - the area: over cases whose label gives one;
 - the category: over every attempt;
@@ -75,7 +77,7 @@ class ModelSummary:
     Attributes:
         model_id: The candidate.
         attempts: How many attempts were made.
-        type_correct: The label's type picked, over every attempt.
+        type_correct: The label's type picked by an answered attempt, over every attempt.
         name_correct: An accepted name, over attempts whose label names a thing.
         hallucinated_name: A name where the label says none, over settled checks.
         pending_name_checks: Answers on "none" cases nobody has judged yet.
@@ -156,7 +158,7 @@ def summarize(
         model_id=model_id,
         attempts=len(mine),
         type_correct=Rate(
-            count=sum(attempt.inferred_type == labels[attempt.case_id].type for attempt in mine),
+            count=sum(_type_credited(attempt, labels[attempt.case_id].type) for attempt in mine),
             total=len(mine),
         ),
         name_correct=_rate(
@@ -192,6 +194,15 @@ def summarize(
             )
         ),
     )
+
+
+def _type_credited(attempt: Attempt, expected_type: str) -> bool:
+    """Whether an attempt earns type credit: it was answered and picked the label's type.
+
+    A failed or invalid attempt earns none, even when its type step picked right;
+    its `inferred_type` is still kept, for the failures table and `report.json`.
+    """
+    return attempt.outcome is AttemptOutcome.ANSWERED and attempt.inferred_type == expected_type
 
 
 def _rate(attempts: Sequence[Attempt], holds: Callable[[AnswerScore], bool]) -> Rate:
@@ -344,7 +355,8 @@ def _case_cell(case: VideoCase, attempts: Sequence[Attempt]) -> str:
         return NOT_APPLICABLE
     scores = [attempt.score for attempt in attempts if attempt.score is not None]
     runs = len(attempts)
-    parts = [f"T {sum(attempt.inferred_type == case.expected.type for attempt in attempts)}/{runs}"]
+    typed = sum(_type_credited(attempt, case.expected.type) for attempt in attempts)
+    parts = [f"T {typed}/{runs}"]
     if case.expected.name != NONE_LABEL:
         parts.append(f"N {sum(score.name_correct is True for score in scores)}/{runs}")
     else:

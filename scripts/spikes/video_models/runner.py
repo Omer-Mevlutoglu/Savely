@@ -527,14 +527,29 @@ async def _ask_type(
         )
     finally:
         _settle(recorder, Step.TYPE, ledger, reservation, calls)
-    chosen = (reply.structured or {}).get(TYPE_FIELD)
-    if not isinstance(chosen, str) or chosen not in type_options():
-        raise TypeAnswerError(
-            f"generate with {reply.model} answered no type option",
-            operation="generate",
-            model=reply.model,
-        )
-    return chosen
+    return _chosen_type(reply)
+
+
+def _chosen_type(reply: GenerationResult) -> str:
+    """Return the option a type reply picked, if the whole reply follows the type schema.
+
+    The schema is one required field and no other (`additionalProperties: false`),
+    so a reply with any other field is invalid, as is a value that is no option.
+
+    Raises:
+        TypeAnswerError: If the reply is not exactly `{"type": <an option>}`.
+    """
+    structured = reply.structured or {}
+    chosen = structured.get(TYPE_FIELD)
+    if set(structured) != {TYPE_FIELD} or not isinstance(chosen, str):
+        problem = "does not follow the type schema"
+    elif chosen not in type_options():
+        problem = "answered no type option"
+    else:
+        return chosen
+    raise TypeAnswerError(
+        f"generate with {reply.model} {problem}", operation="generate", model=reply.model
+    )
 
 
 async def _ask_extraction(
