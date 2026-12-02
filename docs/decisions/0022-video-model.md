@@ -1,7 +1,7 @@
 # 0022: The video model for the escalation
 
-- Status: proposed. **Pending the live run and Muhammed's choice.** The spike is built and reviewed first; Claude and Muhammed then run it locally with spending approved on SAV-61, and this record gets the results table and the chosen model before the pull request.
-- Date: 2026-12-01; comparison redesigned on 2026-12-02 under Muhammed's decisions, then cut to version A for the budget
+- Status: accepted. Muhammed chose `google/gemini-3.5-flash-lite` on 2 Dec 2026 ("Yes, keep it").
+- Date: 2026-12-01; comparison redesigned on 2026-12-02 under Muhammed's decisions, then cut to version A for the budget; run and decided on 2026-12-02
 - Ticket: SAV-61
 
 ## Context
@@ -31,7 +31,7 @@ The catalog lists modalities per model, not per endpoint, so it cannot show whic
 2. **Coverage: no restrictions.** The comparison covers every kind of reel: sport, music, scenery, untyped and anything else, not only places and movies. The model works out the type itself, from the post and its media, and type accuracy is scored.
 3. **DeepSeek: frames are its only route** (OpenRouter offers it no video input). The frame count and layout are the Developer's choice, recorded here.
 4. **Shared code:** minimal, tested changes that don't alter the live bot are approved.
-5. **Budget, version A** (later on 2 Dec): at most **$1.50 in total**. Each case runs **once**, and `deepseek/deepseek-v4.1-flash-1017` is dropped: it sees only 8 still frames with no sound, and it was the second most expensive in the estimate. Five candidates remain. The run uses a ten-reel subset of the 30 labelled cases; the dry-run estimate is about $0.93 worst case for at most 100 requests. **One run per case means no consistency measurement.**
+5. **Budget, version A** (later on 2 Dec): at most **$1.50 in total**. Each case runs **once**, and `deepseek/deepseek-v4.1-flash-1017` is dropped: it sees only 8 still frames with no sound, and it was the second most expensive in the estimate. Five candidates remain. The run uses a ten-reel subset of the 30 labelled cases; the dry-run estimate is about $0.93 worst case for at most 100 requests. **One run per case means no consistency measurement.** An eleventh case was added before the run (a movie clip whose title appears only as on-screen text, which the live bot had just missed), making the plan 110 requests at up to $1.05.
 
 ## How the comparison works
 
@@ -57,7 +57,7 @@ The label is never sent, and the requests are the same whatever it says; it is r
 
 Name and area are read through the schema of the type the model picked. A failed or invalid attempt counts as wrong.
 
-The cases are ten of Muhammed's own saves of several kinds (scenery, sport, restaurants and religious speech), chosen from 30 labelled by Claude and corrected by Muhammed. The videos, labels and reports stay outside the repository.
+The cases are eleven of Muhammed's own saves, chosen from 30 labelled by Claude and corrected by Muhammed: by label, 5 places (restaurants), 1 movie and 5 without a built-in type (two scenery reels, two football reels, one religious talk). Eight labels name a thing and six give an area. The labels don't record the language of the speech. The videos, labels, answers, judgments and reports stay outside the repository; this record keeps only totals.
 
 ### The one shared-code change
 
@@ -72,11 +72,41 @@ The cases are ten of Muhammed's own saves of several kinds (scenery, sport, rest
 
 ## Results
 
-Pending the live run.
+Claude and Muhammed ran version A locally on 2 Dec 2026, finishing at 15:36 UTC: spike code at `e9c1e78`, 11 cases × 5 models × 1 run, two calls per attempt (SAV-61 comment `01a23766-b518-7833-824b-5e30efa1b889`). Muhammed accepted this run as the ticket's live check. The nine pending name checks were then judged by hand (each answer named no thing, only descriptions) and applied offline with `--rescore`; no model was called.
+
+| Model | Type | Name | Category | Area | Hallucinated names | Invalid or empty | Errors | Median / p90 latency | Cost per save (measured) | Unknown / estimate | Served by |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| `google/gemini-3.5-flash-lite` (stopgap) | 9/11 | **6/8** | **11/11** | 4/6 | 0/3 | **0/11** | 0/11 | **4.2 / 5.4 s** | $0.0014 | 0 / 0 | Google AI Studio |
+| `google/gemini-2.5-flash-lite` | **10/11** | 5/8 | 7/11 | 4/6 | 0/3 | 0/11 | 0/11 | 7.2 / 9.7 s | $0.0015 | 0 / 0 | Google AI Studio |
+| `meta/muse-ember` | 5/11 | 3/8 | 4/11 | 0/6 | 0/2 | 6/11 | 0/11 | 8.5 / 11.8 s | $0.0011 | 0 / 6 | Meta |
+| `qwen/qwen3.8-flash` | 3/11 | 3/8 | 4/11 | 0/6 | 0/3 | 5/11 | 0/11 | 31.3 / 40.8 s | $0.0010 | 0 / 5 | Alibaba |
+| `z-ai/glm-5.3-flash` | 4/11 | 4/8 | 3/11 | 2/6 | 0/2 | 3/11 | 0/11 | 19.0 / 24.1 s | $0.0006 | 0 / 3 | DeepInfra, Makora, Pareto Inference, Wafer |
+
+How to read it: name is over the 8 cases whose label names a thing, area over the 6 that give one, hallucinated names over answered attempts on the 3 cases labelled "none". A failed or invalid attempt counts as wrong. Cost per save is over attempts whose every call OpenRouter priced. Consistency between runs was **not measured** (one run per case).
+
+**What was seen:**
+- **Every invalid reply was in the extraction step.** `meta/muse-ember` (6), `qwen/qwen3.8-flash` (5) and `z-ai/glm-5.3-flash` (2) returned replies with no text and no tool calls; one more `z-ai/glm-5.3-flash` reply was not JSON. No request failed outright, and no type step was invalid.
+- **Hallucinated names: none.** After the nine judgments no check is pending, and no model named a thing on a case labelled "none".
+- **Type misses of the two Gemini models** were all on cases labelled "none": `google/gemini-3.5-flash-lite` picked `place` twice, `google/gemini-2.5-flash-lite` picked `study` once.
+- **No model read the movie title shown only as on-screen text**, and none found a restaurant name that was only spoken or written in the caption.
+
+**Spending:** $0.053 charged as OpenRouter measured it, plus $0.067 kept at its estimate for the 14 replies the provider client rejected (the empty and non-JSON replies above, whose charges it drops; decision 1). Together **at most $0.12** of the $1.50 cumulative cap. The estimates are deliberately high, so the real charge of those 14 calls is lower; it was not reconciled with OpenRouter's dashboard.
 
 ## Decision
 
-Pending Muhammed's choice. Once made, `.env.example`'s `ESCALATION_MODEL` and the architecture and development docs that name the model change with it, coordinated with the other open work.
+**`ESCALATION_MODEL` is `google/gemini-3.5-flash-lite`**, the stopgap in use since 1 Dec 2026, now kept for good (Muhammed, 2 Dec 2026, following Claude's recommendation on SAV-61).
+
+Why, in this sample:
+- it was the most accurate on the named thing (6/8) and the category (11/11), and tied on area (4/6);
+- it was the fastest (4.2 s median) and gave no invalid or empty replies;
+- `google/gemini-2.5-flash-lite` was better on type (10/11 against 9/11), but production decides the type with Gemini Decision 1, not the escalation model;
+- the three non-Google models often returned empty extraction replies, which rules them out as they are.
+
+**Price** (OpenRouter's public catalog, read on 2 Dec 2026 without a key): $0.30 per million input tokens for text, images, audio and video, and $2.50 per million output tokens. The model is not pinned to a provider. Its six endpoints at Google and Google AI Studio charge $0.15 / $1.25 on the flex routes, $0.30 / $2.50 on the standard routes and $0.54 / $4.50 on the priority routes, so a request's price depends on its route. In this run every reply came from Google AI Studio, at about $0.0014 per save.
+
+**Limits of this evidence.** 11 cases and one run per case: one answer more or less changes a rate by 9 to 17 points, and nothing shows how often a model repeats an answer. The type step is not production's decision call (gap 4). The result says which candidate did best on these saves; it doesn't show how any of them does on others. The project's labelled evaluation set (`evals/labeled_saves.jsonl`, SAV-19/20) doesn't exist yet, so no before-and-after eval score exists for this change; `google/gemini-2.5-flash`, the model it replaces, can no longer be called.
+
+**Follow-up for Muhammed to decide, not part of this record:** no model read on-screen titles or names that were only spoken, which points to the escalation prompt rather than the model.
 
 ## Alternatives
 
@@ -90,5 +120,6 @@ Pending Muhammed's choice. Once made, `.env.example`'s `ESCALATION_MODEL` and th
 ## Consequences
 
 - One additive shared-code change, `Extractor.ask_escalation_model`; the live bot's requests, routing and outputs are unchanged.
-- The live run sends up to two calls per attempt: in version A, at most 100 requests (10 cases × 5 models × 1 run × 2 steps), estimated at about $0.93 worst case under Muhammed's $1.50 total cap. The spike refuses to run without `--spend-cap`, refuses a plan whose worst case doesn't fit under it, and refuses in CI.
+- The live run sends up to two calls per attempt: in version A with 11 cases, at most 110 requests (11 cases × 5 models × 1 run × 2 steps), estimated at up to $1.05 under Muhammed's $1.50 total cap; it spent at most $0.12. The spike refuses to run without `--spend-cap`, refuses a plan whose worst case doesn't fit under it, and refuses in CI.
+- `.env.example`'s `ESCALATION_MODEL`, the model tables in `docs/ARCHITECTURE.md` (§3.9 and §5) and `docs/development.md` name `google/gemini-3.5-flash-lite`. The setting has no default in `app/config/models.py`; it is required from the environment, as every model setting is. Earlier records (0008, 0012) keep their history.
 - Turning the video model into a pipeline tool that is called whenever the text isn't enough is a later ticket.
