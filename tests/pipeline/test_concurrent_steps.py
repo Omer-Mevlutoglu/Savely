@@ -14,11 +14,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from app.db.deletion import delete_user_data
-from app.db.models import EnrichmentRun, ItemStatus
+from app.db.models import EnrichmentRun, ItemStatus, User
 from app.models.base import Audio, Transcript
 from app.models.errors import ModelCreditsError, ModelError, ModelUnavailableError
 from app.models.fakes import FakeTranscriber
@@ -332,3 +332,177 @@ async def test_deleting_the_user_while_both_steps_run_stops_them_and_ends_the_jo
     assert speech.cancelled
     assert await runs_of(pipeline, item_id) == {}
     assert not (pipeline.media_root / str(user_id)).exists()
+
+
+# --- Out of credits while the other step waits for the owner's row lock -----------
+#
+# Isolated Postgres, real connections. The owner's row is locked (as "delete my
+# data" does) so that the other step blocks while writing its result; the run's
+# deadline then stops that wait. The lock is released as soon as Postgres shows
+# the wait stopped, well inside the recording allowance. The stopped step's
+# connection is only cleaned up once the lock is free, so the run records its
+# failure after that.
+
+# The run's deadline: long enough for the steps to meet, short for the test.
+LOCKED_RUN_DEADLINE_SECONDS = 2.0
+# How long to wait for the deadline to stop the step's wait for the lock.
+DEADLINE_WAIT_SECONDS = LOCKED_RUN_DEADLINE_SECONDS + MEETING_SECONDS
+# How often Postgres is asked who waits for a lock.
+POLL_SECONDS = 0.02
+
+
+async def hold_owner_lock_until(
+    engine: AsyncEngine, user_id: uuid.UUID, locked: asyncio.Event, release: asyncio.Event
+) -> None:
+    async with engine.connect() as connection, connection.begin():
+        await connection.execute(select(User.id).where(User.id == user_id).with_for_update())
+        locked.set()
+        await release.wait()
+
+
+_LOCK_WAITERS = text(
+    "SELECT pid FROM pg_stat_activity "
+    "WHERE datname = current_database() AND wait_event_type = 'Lock'"
+)
+
+
+async def lock_waiters(engine: AsyncEngine) -> frozenset[int]:
+    """Return the backends that wait for a row lock, once there are any.
+
+    Postgres is polled; there is no event to wait for in this process.
+    """
+    async with engine.connect() as connection:
+        for _ in range(int(MEETING_SECONDS / POLL_SECONDS)):
+            waiting = frozenset((await connection.execute(_LOCK_WAITERS)).scalars())
+            if waiting:
+                return waiting
+            await asyncio.sleep(POLL_SECONDS)
+    raise AssertionError("no connection waited for the owner's row lock")
+
+
+async def no_longer_waiting(engine: AsyncEngine, backends: frozenset[int]) -> None:
+    """Return once none of `backends` waits for a row lock any more."""
+    async with engine.connect() as connection:
+        for _ in range(int(DEADLINE_WAIT_SECONDS / POLL_SECONDS)):
+            if not backends & frozenset((await connection.execute(_LOCK_WAITERS)).scalars()):
+                return
+            await asyncio.sleep(POLL_SECONDS)
+    raise AssertionError("the run's deadline did not stop the wait for the owner's row lock")
+
+
+@dataclass
+class LockedOwner:
+    """The owner's row lock, taken during a run and released when the run records its failure."""
+
+    engine: AsyncEngine
+    user_id: uuid.UUID
+    locked: asyncio.Event
+    release: asyncio.Event
+    tasks: list[asyncio.Task[None]]
+
+    @classmethod
+    def of(cls, engine: AsyncEngine, user_id: uuid.UUID) -> "LockedOwner":
+        return cls(engine, user_id, asyncio.Event(), asyncio.Event(), [])
+
+    async def lock(self) -> None:
+        self.tasks.append(
+            asyncio.create_task(
+                hold_owner_lock_until(self.engine, self.user_id, self.locked, self.release)
+            )
+        )
+        await asyncio.wait_for(self.locked.wait(), MEETING_SECONDS)
+
+    async def step_waits(self) -> None:
+        """Wait until a step waits for the lock; release it once the deadline stopped that wait."""
+        waiting = await lock_waiters(self.engine)
+        self.tasks.append(asyncio.create_task(self._release_after_the_deadline(waiting)))
+
+    async def _release_after_the_deadline(self, waiting: frozenset[int]) -> None:
+        try:
+            await no_longer_waiting(self.engine, waiting)
+        finally:
+            self.release.set()
+
+    async def close(self) -> None:
+        self.release.set()
+        await asyncio.gather(*self.tasks)
+
+
+async def test_out_of_credits_at_classify_fails_the_item_while_speech_waits_for_the_owner_lock(
+    committed_pipeline: Pipeline, committed_engine: AsyncEngine
+) -> None:
+    pipeline = committed_pipeline
+    user_id = await add_user(pipeline.sessions)
+    item_id = await add_item(pipeline.sessions, pipeline, capture_event(user_id))
+    speech = gate_speech(pipeline, released=False)
+    owner = LockedOwner.of(committed_engine, user_id)
+
+    async def run_out_of_credits_while_speech_writes() -> None:
+        await owner.lock()
+        assert speech.release is not None
+        speech.release.set()
+        # Speech-to-text finished and waits for the lock to write its result.
+        await owner.step_waits()
+        raise credits_error("decide")
+
+    pipeline.classifier.before_decide = run_out_of_credits_while_speech_writes
+    try:
+        outcome = await index(
+            pipeline, user_id, item_id, run_deadline_seconds=LOCKED_RUN_DEADLINE_SECONDS
+        )
+    finally:
+        await owner.close()
+    again = await index(pipeline, user_id, item_id)
+
+    assert (outcome, again) == (IndexOutcome.FAILED, IndexOutcome.NOT_PENDING)
+    item = await load(pipeline.sessions, item_id)
+    assert (item.status, item.indexing_attempts) == (ItemStatus.FAILED, 1)
+    runs = await runs_of(pipeline, item_id)
+    assert runs[Step.CLASSIFY].status == "failed"
+    assert str(runs[Step.CLASSIFY].error).startswith("ModelCreditsError")
+    # The deadline stopped speech-to-text's write; it was rolled back.
+    assert Step.TRANSCRIBE not in runs
+    assert pipeline.text_model.requests == []
+
+
+class CreditsWhenClassifyWaits(FakeTranscriber):
+    """A speech model that runs out of credits once classify waits for the owner lock."""
+
+    def __init__(self, owner: LockedOwner) -> None:
+        super().__init__([])
+        self.owner = owner
+
+    async def transcribe(self, audio: Audio) -> Transcript:
+        await asyncio.wait_for(self.owner.locked.wait(), MEETING_SECONDS)
+        await self.owner.step_waits()
+        raise credits_error("transcribe")
+
+
+async def test_out_of_credits_in_speech_to_text_fails_the_item_while_classify_waits_for_the_lock(
+    committed_pipeline: Pipeline, committed_engine: AsyncEngine
+) -> None:
+    pipeline = committed_pipeline
+    user_id = await add_user(pipeline.sessions)
+    item_id = await add_item(pipeline.sessions, pipeline, capture_event(user_id))
+    owner = LockedOwner.of(committed_engine, user_id)
+    pipeline.primary_stt = CreditsWhenClassifyWaits(owner)
+    # Classify takes the lock and goes on: it finishes and waits for the lock to write.
+    pipeline.classifier.before_decide = owner.lock
+
+    try:
+        outcome = await index(
+            pipeline, user_id, item_id, run_deadline_seconds=LOCKED_RUN_DEADLINE_SECONDS
+        )
+    finally:
+        await owner.close()
+    again = await index(pipeline, user_id, item_id)
+
+    assert (outcome, again) == (IndexOutcome.FAILED, IndexOutcome.NOT_PENDING)
+    item = await load(pipeline.sessions, item_id)
+    assert (item.status, item.indexing_attempts) == (ItemStatus.FAILED, 1)
+    runs = await runs_of(pipeline, item_id)
+    assert runs[Step.TRANSCRIBE].status == "failed"
+    assert str(runs[Step.TRANSCRIBE].error).startswith("ModelCreditsError")
+    assert Step.CLASSIFY not in runs
+    assert pipeline.fallback_stt.calls == []
+    assert pipeline.text_model.requests == []

@@ -10,8 +10,10 @@ These tests need Postgres with PostGIS and pgvector (see `tests/database.py`).
 """
 
 import asyncio
+import gc
 import uuid
-from collections.abc import Sequence
+import warnings
+from collections.abc import Coroutine, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -22,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from app.db.models import AliasStatus, Vocabulary, VocabularyAlias
 from app.models.base import ContentPart, DecisionResult, Question
 from app.models.errors import ModelUnavailableError
+from app.pipeline.costs import CallCosts
 from app.pipeline.vocabulary import store as vocabulary
 from app.pipeline.vocabulary.normalize import (
     MATCH_QUESTION_KEY,
@@ -183,6 +186,73 @@ async def test_a_failed_decision_stops_the_others_and_raises_the_model_error(
     assert pipeline.embedder.calls == []
 
 
+def count_gate_calls(normalizer: Normalizer) -> tuple[list[str], list[str]]:
+    """Record each privacy-gate call when it is made and when it starts running."""
+    made: list[str] = []
+    started: list[str] = []
+    gate = normalizer._passes_privacy_gate
+
+    def counted(
+        vocabulary_field: str, wording: str
+    ) -> Coroutine[None, None, tuple[bool, CallCosts]]:
+        made.append(wording)
+
+        async def run() -> tuple[bool, CallCosts]:
+            started.append(wording)
+            return await gate(vocabulary_field, wording)
+
+        return run()
+
+    normalizer._passes_privacy_gate = counted  # type: ignore[method-assign]
+    return made, started
+
+
+@pytest.mark.parametrize("stop", ["outage", "deadline"])
+async def test_values_stopped_while_waiting_for_a_slot_leave_no_call_or_task_behind(
+    pipeline: Pipeline, stop: str
+) -> None:
+    # One slot, five values: the rest wait for the slot when the first call fails
+    # or the caller's deadline passes.
+    first = "first topic"
+    classifier = MeetingClassifier(
+        pipeline.classifier,
+        fail_on=first if stop == "outage" else None,
+        stall_on=first if stop == "deadline" else None,
+    )
+    values = [open_value(CATEGORY, first, "category")] + [
+        open_value(TAG, f"queued topic {index}", f"tags.{index}") for index in range(4)
+    ]
+    one_slot = normalizer(pipeline, classifier, concurrency=1)
+    made, started = count_gate_calls(one_slot)
+    tasks_before = asyncio.all_tasks()
+    expected = ModelUnavailableError if stop == "outage" else TimeoutError
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        raised = False
+        try:
+            await asyncio.wait_for(
+                one_slot.normalize(values),
+                OVERLAP_SECONDS * 4 if stop == "deadline" else MEETING_SECONDS,
+            )
+        except expected:
+            # Not kept with `as`: its traceback would keep unstarted calls alive past the check.
+            raised = True
+        gc.collect()
+
+    assert raised
+    # Every gate call that was made also started: none waited, unstarted, for a slot.
+    assert made == started
+    assert len(made) < len(values)
+    never_awaited = [
+        str(warning.message) for warning in caught if "never awaited" in str(warning.message)
+    ]
+    assert never_awaited == []
+    assert asyncio.all_tasks() - tasks_before == set()
+    assert classifier.most_in_flight == 1
+    assert pipeline.embedder.calls == []
+
+
 async def test_the_values_of_one_field_stay_in_order_so_a_new_value_can_be_matched_next(
     pipeline: Pipeline,
 ) -> None:
@@ -305,7 +375,10 @@ async def test_two_jobs_adding_the_same_new_value_at_once_both_get_it(
 async def test_two_items_normalized_at_once_share_the_new_value_they_both_add(
     committed_pipeline: Pipeline,
 ) -> None:
-    wording = f"synthetic shared {uuid.uuid4().hex[:8]}"
+    # Letters only: a run of digits could look like a phone number and stay private.
+    wording = "synthetic shared " + "".join(
+        chr(ord("a") + int(digit, 16)) for digit in uuid.uuid4().hex[:8]
+    )
     classifier = MeetingClassifier(committed_pipeline.classifier, meet=2)
     first, second = (
         normalizer(committed_pipeline, classifier),

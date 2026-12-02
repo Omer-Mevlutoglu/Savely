@@ -31,9 +31,10 @@ import asyncio
 import logging
 import re
 import uuid
-from collections.abc import Awaitable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
+from functools import partial
 from typing import Final
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -291,7 +292,8 @@ class Normalizer:
         limit = asyncio.Semaphore(self._rules.normalize_concurrency)
         undecided = [key for key in wordings if key not in decided]
         gates = await _all_or_stop(
-            _limited(limit, self._passes_privacy_gate(key[0], wordings[key])) for key in undecided
+            _limited(limit, partial(self._passes_privacy_gate, key[0], wordings[key]))
+            for key in undecided
         )
         costs = CallCosts()
         shareable: list[_ValueKey] = []
@@ -381,7 +383,7 @@ class Normalizer:
                 )
         to_decide = [key for key in keys if candidates[key]]
         decisions = await _all_or_stop(
-            _limited(limit, self._match_or_new(key[0], wordings[key], candidates[key]))
+            _limited(limit, partial(self._match_or_new, key[0], wordings[key], candidates[key]))
             for key in to_decide
         )
         decided_by_key = dict(zip(to_decide, decisions, strict=True))
@@ -492,9 +494,10 @@ def _rounds(keys: Sequence[_ValueKey]) -> list[list[_ValueKey]]:
     ]
 
 
-async def _limited[T](limit: asyncio.Semaphore, call: Awaitable[T]) -> T:
+async def _limited[T](limit: asyncio.Semaphore, call: Callable[[], Awaitable[T]]) -> T:
+    """Make the call once a slot is free; a call cancelled while waiting is never made."""
     async with limit:
-        return await call
+        return await call()
 
 
 async def _all_or_stop[T](calls: Iterable[Awaitable[T]]) -> list[T]:

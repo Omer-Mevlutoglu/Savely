@@ -222,6 +222,9 @@ class _Run:
     costs: CallCosts = field(default_factory=CallCosts)
     speech_outcome: SpeechOutcome | None = None
     last_try: bool = False
+    # The error of a step that ended the run while another step was still
+    # running; kept so the run's deadline can't turn it into a retry.
+    ending_error: BaseException | None = None
     # Steps that run at the same time take turns at the database: a run uses
     # one connection at a time, and their writes wait for the owner's row lock anyway.
     database_turn: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -283,7 +286,10 @@ async def _settle_together(run: _Run, tasks: Mapping[Step, asyncio.Task[object]]
     cancels every step still running.
 
     The failure is then recorded on `run.current`: the step that failed,
-    preferring one that ends the run, or else the first step in order.
+    preferring one that ends the run, or else the first step in order. A step
+    error that ends the run is kept in `run.ending_error` as soon as it is
+    seen, so a deadline that stops the wait for the other step (blocked on
+    the owner's row lock, say) still ends the run with that error.
 
     Raises:
         Exception: The chosen step's error.
@@ -294,6 +300,7 @@ async def _settle_together(run: _Run, tasks: Mapping[Step, asyncio.Task[object]]
     try:
         while pending:
             done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+            _keep_ending_error(run, tasks, done)
             if pending and any(_ends_run(task, last_try=run.last_try) for task in done):
                 # Stopped between database writes, never inside one, which would
                 # leave its connection unusable.
@@ -307,7 +314,10 @@ async def _settle_together(run: _Run, tasks: Mapping[Step, asyncio.Task[object]]
         for task in tasks.values():
             task.cancel()
         await asyncio.gather(*tasks.values(), return_exceptions=True)
-        run.current = next((step for step, task in tasks.items() if task.cancelled()), run.current)
+        if run.ending_error is None:
+            run.current = next(
+                (step for step, task in tasks.items() if task.cancelled()), run.current
+            )
         raise
     failed = [step for step, task in tasks.items() if _failed(task, stopped)]
     if not failed:
@@ -319,6 +329,17 @@ async def _settle_together(run: _Run, tasks: Mapping[Step, asyncio.Task[object]]
         raise error
 
 
+def _keep_ending_error(
+    run: _Run, tasks: Mapping[Step, asyncio.Task[object]], done: set[asyncio.Task[object]]
+) -> None:
+    """Remember the first step error that ends the run, and its step."""
+    for step, task in tasks.items():
+        if run.ending_error is None and task in done:
+            run.ending_error = _ending_error(task, last_try=run.last_try)
+            if run.ending_error is not None:
+                run.current = step
+
+
 def _failed(task: asyncio.Task[object], stopped: set[asyncio.Task[object]]) -> bool:
     """Whether a finished step failed; a step cancelled because a sibling failed did not."""
     if task.cancelled():
@@ -328,13 +349,18 @@ def _failed(task: asyncio.Task[object], stopped: set[asyncio.Task[object]]) -> b
 
 def _ends_run(task: asyncio.Task[object], *, last_try: bool) -> bool:
     """Whether a finished step's outcome ends the run, so its siblings are not waited for."""
+    return task.cancelled() or _ending_error(task, last_try=last_try) is not None
+
+
+def _ending_error(task: asyncio.Task[object], *, last_try: bool) -> BaseException | None:
+    """Return a finished step's error if it ends the run; `None` for a cancelled step."""
     if task.cancelled():
-        return True
+        return None
     error = task.exception()
     if error is None:
-        return False
+        return None
     passes_later = isinstance(error, RETRYABLE_ERRORS) and not isinstance(error, ModelCreditsError)
-    return last_try or not passes_later
+    return error if last_try or not passes_later else None
 
 
 def _time_confirmation(timer: Timer, confirmation: Confirmation, event: CaptureEvent) -> None:
@@ -468,6 +494,10 @@ class ItemIndexer:
             except TimeoutError as error:
                 if not deadline.expired():
                     raise
+                if attempt.run is not None and attempt.run.ending_error is not None:
+                    # A step had already ended the run, e.g. out of credits, and
+                    # the deadline only stopped the wait for its sibling.
+                    raise attempt.run.ending_error from error
                 raise IndexingDeadlineError(
                     f"indexing ran past its deadline of {self._run_deadline_seconds} s"
                 ) from error
