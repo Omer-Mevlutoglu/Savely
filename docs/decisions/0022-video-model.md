@@ -1,7 +1,7 @@
 # 0022: The video model for the escalation
 
 - Status: proposed. **Pending the live run and Muhammed's choice.** The spike is built and reviewed first; Claude and Muhammed then run it locally with spending approved on SAV-61, and this record gets the results table and the chosen model before the pull request.
-- Date: 2026-12-01
+- Date: 2026-12-01; comparison redesigned on 2026-12-02 under Muhammed's decisions
 - Ticket: SAV-61
 
 ## Context
@@ -21,29 +21,52 @@ Round 3 of record 0008 compared five models on three reels and three muted copie
 | `meta/muse-ember` | text, image, video, file, audio | 2 (Google, Meta) | 0.10 / 0.50 on both | the MP4 |
 | `qwen/qwen3.8-flash` | text, image, video | 3 (Alibaba, Featherless) | 0.15 / 0.47; up to 0.15 / 0.50 | the MP4 |
 | `z-ai/glm-5.3-flash` | text, image, video | 39 | 0.0356 / 0.0815; up to 0.225 / 0.75 | the MP4 |
-| `deepseek/deepseek-v4.1-flash-1017` | text, image | 55 | 0.02 / 0.20; up to 0.60 / 2.40. DeepSeek's own endpoint is the ticket's 0.15 / 0.60, which doubles at peak hours | one 4 × 2 grid of 8 frames |
+| `deepseek/deepseek-v4.1-flash-1017` | text, image | 55 | 0.02 / 0.20; up to 0.60 / 2.40. DeepSeek's own endpoint is the ticket's 0.15 / 0.60, which doubles at peak hours | 8 separate JPEG frames |
 
 The catalog lists modalities per model, not per endpoint, so it cannot show which routes accept video; SAV-7 found one GLM route that did not. The live run records each request's serving provider, and a route that rejects video shows as errors for that model. The spike's estimates use each model's most expensive endpoint.
 
+## Muhammed's decisions of 2 Dec 2026
+
+1. **Costs: accept estimates.** No change to shared model code. When a reply isn't JSON, its measured charge is lost and its estimate is kept. The report says which costs are estimates, and OpenRouter's dashboard gives the real total.
+2. **Coverage: no restrictions.** The comparison covers every kind of reel: sport, music, scenery, untyped and anything else, not only places and movies. The model works out the type itself, from the post and its media, and type accuracy is scored.
+3. **DeepSeek: frames are its only route** (OpenRouter offers it no video input). The frame count and layout are the Developer's choice, recorded here.
+4. **Shared code:** minimal, tested changes that don't alter the live bot are approved.
+
 ## How the comparison works
 
-`scripts/spikes/video_models` ([README](../../scripts/spikes/README.md#video_models-which-video-model-for-the-escalation-sav-61)) runs production's own extract step, unchanged. A stand-in text model names nothing, so every case escalates. The candidate is the escalation model, built by `app.models.factory` with production's settings from `.env.example`, and a wrapper keeps its own reply. Every model therefore gets the same wording, the type's schema, the caption, transcript and collection, temperature 0, the 2,000-token limit and the 60 s time limit. Each case goes to each model 3 times, with no retry. Models without audio still get the speech through the transcript.
+`scripts/spikes/video_models` ([README](../../scripts/spikes/README.md#video_models-which-video-model-for-the-escalation-sav-61)) asks each candidate to do what production's classify and extract steps do together. Each attempt is two calls to the same model:
 
-Scores per model: the named thing correct, hallucinated names (automatic for mentions; by hand for free text, otherwise reported as pending), the category correct, the area correct, invalid or empty output, the error rate, median and 90th-percentile latency, the charge per save (answered and invalid replies, with requests kept at their estimates counted next to it), the cases that ended the same way in all 3 runs, and the providers that served it. The type is an input (the decision model's job), so it is not scored.
+1. **The type step.** Production's type question (`classify_type_question`), with the post's collection, caption and transcript and its media. The model answers with one of production's options: every registered type with its description, or "none of these". A test checks the options against `PostClassifier`'s.
+2. **The extraction step.** Production's escalation request (the same wording, schema and settings as `extract`) for the type the model picked, through the new `Extractor.ask_escalation_model`.
 
-The cases are 15 to 20 of Muhammed's own saves, labelled by Claude and corrected by Muhammed. The videos, labels and reports stay outside the repository.
+The label is never sent, and the requests are the same whatever it says; it is read only after both calls, to score. Each case goes to each model 3 times, with no retry. The settings are production's, from `.env.example`. Models without audio still get the speech through the transcript. **DeepSeek gets 8 separate JPEG frames**, each the first frame at or after the middle of one of 8 equal stretches of the video, at most 720 px tall. A real-ffmpeg regression checks this: a 16-second clip gives 1, 3, …, 15 s.
 
-### What production's interfaces don't allow, so the spike doesn't do
+**Scores per model:**
+- type correct;
+- named thing correct;
+- hallucinated names: automatic for answers with mentions; for free text, judged by hand offline and reported as pending until then;
+- category correct;
+- area correct;
+- invalid or empty output;
+- error rate;
+- median and 90th-percentile latency of both calls;
+- cost per save, from fully measured attempts, with unknown and estimated attempts counted next to it;
+- cases stable over the 3 runs;
+- serving providers.
 
-The spike changes no production code: SAV-45 is open on the same extract step. Within that, two parts of the ticket can't be done as written:
+Name and area are read through the schema of the type the model picked. A failed or invalid attempt counts as wrong.
 
-1. **Only `place` and `movie` posts can be cases.** Production calls the video model only for a type with a resolver whose text named nothing. Sport (a team or a player), music and other posts without a built-in type never reach it, so the spike refuses them. Measuring those needs the escalation to run for other types, which is the later pipeline-tool ticket.
-2. **DeepSeek gets one picture, not separate frames.** The escalation sends exactly one media part. The 8 frames therefore travel as one JPEG grid, taken at the middle of 8 equal stretches, the same in every run. Separate frames would need the extract step to accept several media parts.
+The cases are 15 to 20 of Muhammed's own saves of every kind, labelled by Claude and corrected by Muhammed. The videos, labels and reports stay outside the repository.
 
-### What the measurement can't see yet
+### The one shared-code change
 
-1. **Hallucinated names in free-text answers need a person.** A place's or movie's answer lists its names in mentions, so an invented one is caught automatically. A post without a type gets free text only. There, a team or player named in any sentence can only be told by a person reading it, so those checks stay **pending**: reported as unscored, never as clean, until a judgment file is applied with `--rescore`. No model judges them. Today this only matters once such posts can be sent (gap 1 above).
-2. **The charge of a reply that is not JSON is lost inside the provider client.** `ChatCompletionsGenerator.generate` raises `SchemaOutputError` for a reply whose content is not a JSON object, and `ModelError` carries no usage. The spike therefore keeps that request at its estimate, marked `unavailable`. It is never dropped, but it isn't the real charge either. A reply that is valid JSON but breaks the schema keeps its charge. The smallest change that would close this: an optional `cost_usd` on `ModelResponseError`, which `ChatCompletionsGenerator` fills from `usage.cost` whenever it rejects a reply whose body it read (`SchemaOutputError`, a missing message, a provider error in the reply). The spike would then read it from the error. That is about 15 lines in `app/models/errors.py` and `app/models/clients/chat_completions.py`, plus a test. It isn't made here: it changes the provider interface, and `app/models/errors.py` is also changed by SAV-45.
+`Extractor.ask_escalation_model(type_name, post, media)` sends only the escalation request, for any type and with the media given directly. It is added at the end of the class; `extract` is unchanged, and the live pipeline never calls it. A test checks that its request equals the one `extract` sends for the same type, post and media. SAV-45 also edits `app/pipeline/steps/extract.py` and already conflicts with `main` there; the new method falls inside one of those existing conflicts. SAV-45 changes `_input_text` to take a note language, so whichever lands second passes it through the method; mypy and the equality test would catch a mismatch.
+
+### What the measurement can't see
+
+1. **The charge of a reply that is not JSON.** `ChatCompletionsGenerator` rejects it inside `app/models` before its `usage.cost` is read, so that call keeps its estimate, marked `estimate`. Muhammed accepted this (decision 1). Reconcile with the run's generations on OpenRouter's activity page.
+2. **Hallucinated names in free text need a person.** A team or player named in any sentence can't be told from other words without a judge, and no model judges it, so those checks stay pending until a judgment file is applied with `--rescore`.
+3. **The type step is not production's decision call.** Production asks Gemini Decision 1 through the decisions endpoint, before speech-to-text. Here the candidate answers the same question and options through chat completions, with the transcript too. It measures whether the video model could take on the type decision, not how Decision 1 does.
 
 ## Results
 
@@ -56,12 +79,13 @@ Pending Muhammed's choice. Once made, `.env.example`'s `ESCALATION_MODEL` and th
 ## Alternatives
 
 - **Keep the stopgap without measuring.** It works today, but nothing shows it finds names better than models that cost a third as much, or that it doesn't invent them.
-- **A request of the spike's own,** as round 3 had. Simpler, and it could send several frames and any type. But it measures a request production never sends, and it would copy the prompt.
-- **A public escalation method on `Extractor`.** It would make every type and several frames possible without a stand-in, but it changes production code that SAV-45 is changing too. It can come with the pipeline-tool ticket.
+- **One call that returns the type and every type's fields at once.** It is cheaper, but it needs a combined schema production never sends, and strict schemas with nested alternatives are where models differ most. Two calls keep the extraction request exactly production's.
+- **Give the model the labelled type** (the first design). Simpler, but it measures less than Muhammed asked for and limits the cases to types production escalates.
+- **Propagate the charge of rejected replies through `ModelResponseError`.** It would close gap 1, but it changes the shared provider interface; Muhammed declined it.
 - **Retry failed requests,** as production does. It would hide how often a model fails and inflate its latency.
 
 ## Consequences
 
-- No production code changes for the comparison. Two measurement gaps (above) wait for decisions: free-text name checks need a person, and the charge of a reply that is not JSON needs the provider-interface change described.
-- The live run costs money and needs Muhammed's approval of an amount on SAV-61. The spike refuses to run without `--spend-cap`, and refuses in CI.
-- The comparison covers what production escalates today. Sport, music and other untyped posts wait for the pipeline-tool ticket.
+- One additive shared-code change, `Extractor.ask_escalation_model`; the live bot's requests, routing and outputs are unchanged.
+- The live run sends up to two calls per attempt, so its plan is about twice the first design's. It costs money and needs Muhammed's approval of an amount on SAV-61; the spike refuses to run without `--spend-cap`, and refuses in CI.
+- Turning the video model into a pipeline tool that is called whenever the text isn't enough is a later ticket.

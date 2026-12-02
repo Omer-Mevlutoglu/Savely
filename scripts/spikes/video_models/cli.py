@@ -21,7 +21,6 @@ import json
 import logging
 import os
 import sys
-import tempfile
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
@@ -44,7 +43,6 @@ from scripts.spikes.video_models.cases import (
     CaseFileError,
     VideoCase,
     load_cases,
-    require_escalated_types,
 )
 from scripts.spikes.video_models.judgments import (
     JudgmentError,
@@ -64,12 +62,12 @@ from scripts.spikes.video_models.production import (
 )
 from scripts.spikes.video_models.report import RunInfo, render_report, summarize
 from scripts.spikes.video_models.runner import (
+    CALLS_PER_ATTEMPT,
     Attempt,
     ComparisonSetup,
     build_generators,
-    estimate_request_usd,
+    estimate_call_usd,
     run_comparison,
-    store_media,
 )
 from scripts.spikes.video_models.settings import (
     API_KEY_ENVIRONMENT_VARIABLE,
@@ -86,7 +84,6 @@ from scripts.spikes.video_models.settings import (
 
 logger = logging.getLogger(__name__)
 
-MEDIA_FOLDER_PREFIX = "sav61-media-"
 MARKDOWN_REPORT_NAME = "report.md"
 JSON_REPORT_NAME = "report.json"
 RUN_STARTED_NOTE = "The run started; this file is replaced by the report when it ends.\n"
@@ -107,7 +104,7 @@ class Plan:
     """What a live run would send.
 
     Attributes:
-        requests: Cases x models x runs.
+        requests: The most calls: cases x models x runs x two steps.
         worst_case_usd: The sum of every request's estimate.
         worst_case_usd_by_model: The same sum for each model.
     """
@@ -166,7 +163,6 @@ def main(
             return EXIT_OK
         if options.judgments is not None:
             raise UsageError("--judgments only applies with --rescore")
-        require_escalated_types(cases)
         reader = media_reader or FfmpegMediaReader(
             ffmpeg_path=options.ffmpeg,
             ffprobe_path=options.ffprobe,
@@ -263,7 +259,7 @@ def build_plan(
     media: Sequence[PreparedMedia],
     runs: int,
 ) -> Plan:
-    """Count the requests of a live run and add up their estimates.
+    """Count the calls of a live run and add up their estimates.
 
     Args:
         models: The candidates.
@@ -277,14 +273,15 @@ def build_plan(
     max_output_tokens = production_pipeline_settings().extraction_max_output_tokens
     by_model = {
         model.model_id: runs
+        * CALLS_PER_ATTEMPT
         * sum(
-            estimate_request_usd(model, case, prepared, max_output_tokens)
+            estimate_call_usd(model, case, prepared, max_output_tokens)
             for case, prepared in zip(cases, media, strict=True)
         )
         for model in models
     }
     return Plan(
-        requests=len(models) * len(cases) * runs,
+        requests=len(models) * len(cases) * runs * CALLS_PER_ATTEMPT,
         worst_case_usd=sum(by_model.values()),
         worst_case_usd_by_model=by_model,
     )
@@ -312,10 +309,9 @@ def _run_live(
     paths = _reserve_reports(output_directory)
     measurements = Measurements()
     try:
-        # The extract step reads media from a store; the copies are deleted with the folder.
-        with tempfile.TemporaryDirectory(prefix=MEDIA_FOLDER_PREFIX) as media_folder:
-            store = LocalMediaStore(Path(media_folder))
-            asyncio.run(_measure(api_key, ledger, cases, media, transport, store, measurements))
+        asyncio.run(
+            _measure(api_key, ledger, cases, media, transport, output_directory, measurements)
+        )
     except BaseException:
         # The run broke or was cancelled after requests were sent. Keep the spending,
         # then let the original error through: a failed write must not replace it.
@@ -358,18 +354,18 @@ async def _measure(
     cases: Sequence[VideoCase],
     media: Sequence[PreparedMedia],
     transport: httpx.AsyncBaseTransport | None,
-    store: LocalMediaStore,
+    output_directory: Path,
     measurements: Measurements,
 ) -> None:
     """Run the comparison, filling `measurements` as requests finish."""
     pipeline = production_pipeline_settings()
-    stored = await store_media(store, media)
     # Only the key of these settings is read; every candidate shares the client.
     key_settings = candidate_model_settings(api_key, CANDIDATE_MODELS[0].model_id)
     async with open_http_client(key_settings, transport) as http_client:
         setup = ComparisonSetup(
             generators=build_generators(http_client, CANDIDATE_MODELS, api_key),
-            store=store,
+            # The extract step needs a store, but the comparison never reads or writes it.
+            store=LocalMediaStore(output_directory),
             temperature=pipeline.extraction_temperature,
             max_output_tokens=pipeline.extraction_max_output_tokens,
         )
@@ -379,7 +375,6 @@ async def _measure(
                 CANDIDATE_MODELS,
                 cases,
                 media,
-                stored,
                 RUNS_PER_CASE,
                 ledger,
                 measurements.attempts,
@@ -538,7 +533,7 @@ def _spend(ledger: SpendLedger, measurements: Measurements) -> SpendRecord:
 def _spend_lines(spend: SpendRecord) -> tuple[str, ...]:
     return (
         f"Charged this run, as OpenRouter reported: ${spend.returned_this_run_usd:.5f}",
-        "Estimates still counted for failed, cancelled or unpriced requests: "
+        "Estimates still counted for calls without a measured charge: "
         f"${spend.unconfirmed_this_run_usd:.5f}",
         f"Cumulative, with earlier runs: ${spend.cumulative_usd:.5f} "
         f"of the ${spend.cap_usd:.2f} cap",

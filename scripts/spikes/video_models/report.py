@@ -1,22 +1,31 @@
 """Sums up the attempts per model and writes the markdown report.
 
-**How the rates are counted.** A request that failed or gave an invalid answer
-counts as wrong for the named thing, the category and the area: a model that
-fails is not a model that is right. Each rate is over the attempts it applies
-to: the named thing over cases whose label names one, the area over cases whose
-label gives one, and the category over every attempt. Hallucinated names are
-over the answered attempts on cases whose label says none whose check is
-settled (`INVENTED` or `CLEAN`); a failure names nothing, so it does not count
-there. A **pending** check (a free-text answer nobody has judged yet) is
-reported next to the rate as unscored, and never counts as clean.
+**How the rates are counted.** Every rate is over the attempts it applies to,
+and an attempt that failed or gave an invalid answer counts as wrong:
 
-Latency is over every request that got a reply (answered or invalid), not over
-failures such as timeouts. The **cost per save** is the mean of the charges
-OpenRouter reported, over every request that reported one: answered or
-invalid, since a rejected reply is still paid for. Requests without a reported
-charge (no usage on the reply, or no reply at all) are counted next to it; the
-spending ledger keeps their estimates. A case is **stable** when every run of
-it ended the same way, with the same score.
+- type correct: the type the candidate picked equals the label's, over every
+  attempt (an attempt whose type step failed picked nothing);
+- the named thing: over cases whose label names one;
+- the area: over cases whose label gives one;
+- the category: over every attempt;
+- hallucinated names: over answered attempts on cases labelled "none" whose
+  check is settled (`INVENTED` or `CLEAN`). A failure names nothing, so it does
+  not count there. A **pending** check (a free-text answer nobody has judged
+  yet) is reported next to the rate as unscored, and never counts as clean.
+
+Latency is the time of all of an attempt's calls together, over every attempt
+that got a reply (answered or invalid), not over failures such as timeouts.
+
+**Costs.** The **cost per save** is the mean charge of an attempt (both calls)
+over every attempt whose every call was `MEASURED` from OpenRouter's
+`usage.cost`, answered or invalid, since a rejected reply is paid for too.
+Attempts with an `UNKNOWN` call (a reply without usage) or an `ESTIMATE` call
+(no reply reached the spike, including non-JSON replies) are counted next to
+it, and the spending ledger keeps their estimates. The spending section counts
+calls of each kind and explains how to reconcile with OpenRouter's dashboard.
+
+A case is **stable** when every run of it ended the same way, with the same type
+and score.
 """
 
 import json
@@ -31,8 +40,10 @@ from scripts.spikes.video_models.runner import Attempt, AttemptOutcome, ChargeSo
 from scripts.spikes.video_models.scoring import AnswerScore, NameCheck
 from scripts.spikes.video_models.settings import (
     BASELINE_MODEL_ID,
+    FRAMES_PER_VIDEO,
     LATENCY_PERCENTILE,
     CandidateModel,
+    MediaInput,
 )
 
 NOT_APPLICABLE = "n/a"
@@ -63,20 +74,22 @@ class ModelSummary:
 
     Attributes:
         model_id: The candidate.
-        attempts: How many requests were sent.
+        attempts: How many attempts were made.
+        type_correct: The label's type picked, over every attempt.
         name_correct: An accepted name, over attempts whose label names a thing.
         hallucinated_name: A name where the label says none, over settled checks.
         pending_name_checks: Answers on "none" cases nobody has judged yet.
         category_correct: An accepted category, over every attempt.
         area_correct: An accepted area, over attempts whose label gives one.
-        invalid_output: Empty, non-JSON or schema-breaking replies.
-        errors: Failed calls.
-        median_latency_seconds: Over requests that got a reply; `None` if none did.
+        invalid_output: Attempts with an empty, non-JSON or schema-breaking reply,
+            or a type that is not an option.
+        errors: Attempts with a failed call.
+        median_latency_seconds: Over attempts that got a reply; `None` if none did.
         slow_latency_seconds: The `LATENCY_PERCENTILE` latency, same base.
-        mean_cost_usd: Mean reported charge per request, answered or invalid;
-            `None` if none reported one.
-        counted_at_estimate: Requests without a reported charge, which the
-            ledger counts at their estimates.
+        mean_cost_usd: Mean charge of an attempt whose every call was measured,
+            answered or invalid; `None` if there is none.
+        unknown_charges: Attempts with a call whose reply had no usage.
+        estimated_charges: Attempts with a call that only has its estimate.
         stable_cases: Cases whose every run ended the same way, over cases with
             more than one run.
         providers: The upstream providers that served its replies, sorted.
@@ -84,6 +97,7 @@ class ModelSummary:
 
     model_id: str
     attempts: int
+    type_correct: Rate
     name_correct: Rate
     hallucinated_name: Rate
     pending_name_checks: int
@@ -94,7 +108,8 @@ class ModelSummary:
     median_latency_seconds: float | None
     slow_latency_seconds: float | None
     mean_cost_usd: float | None
-    counted_at_estimate: int
+    unknown_charges: int
+    estimated_charges: int
     stable_cases: Rate
     providers: tuple[str, ...]
 
@@ -106,7 +121,7 @@ class RunInfo:
     Attributes:
         prompts_version: The production wording that was sent.
         runs_per_case: How often each case went to each model.
-        spend_lines: Spending facts, already worded.
+        spend_lines: Spending facts from the ledger, already worded.
         finished: Whether the run reached its end.
     """
 
@@ -135,15 +150,15 @@ def summarize(
     replied = sorted(
         attempt.latency_seconds for attempt in mine if attempt.outcome is not AttemptOutcome.ERROR
     )
-    costs = [
-        attempt.cost_usd
-        for attempt in mine
-        if attempt.charge is ChargeSource.REPORTED and attempt.cost_usd is not None
-    ]
+    costs = [attempt.cost_usd for attempt in mine if attempt.cost_usd is not None]
     checks = [attempt.score.hallucinated_name for attempt in answered if attempt.score]
     return ModelSummary(
         model_id=model_id,
         attempts=len(mine),
+        type_correct=Rate(
+            count=sum(attempt.inferred_type == labels[attempt.case_id].type for attempt in mine),
+            total=len(mine),
+        ),
         name_correct=_rate(
             [attempt for attempt in mine if labels[attempt.case_id].name != NONE_LABEL],
             lambda score: score.name_correct is True,
@@ -163,10 +178,18 @@ def summarize(
         median_latency_seconds=statistics.median(replied) if replied else None,
         slow_latency_seconds=_nearest_rank(replied, LATENCY_PERCENTILE) if replied else None,
         mean_cost_usd=statistics.fmean(costs) if costs else None,
-        counted_at_estimate=len(mine) - len(costs),
+        unknown_charges=sum(attempt.charge is ChargeSource.UNKNOWN for attempt in mine),
+        estimated_charges=sum(attempt.charge is ChargeSource.ESTIMATE for attempt in mine),
         stable_cases=_stability(mine),
         providers=tuple(
-            sorted({attempt.provider for attempt in mine if attempt.provider is not None})
+            sorted(
+                {
+                    call.provider
+                    for attempt in mine
+                    for call in attempt.calls
+                    if call.provider is not None
+                }
+            )
         ),
     )
 
@@ -181,9 +204,11 @@ def _outcome_rate(attempts: Sequence[Attempt], outcome: AttemptOutcome) -> Rate:
 
 
 def _stability(attempts: Sequence[Attempt]) -> Rate:
-    by_case: dict[str, list[tuple[AttemptOutcome, AnswerScore | None]]] = {}
+    by_case: dict[str, list[tuple[AttemptOutcome, str | None, AnswerScore | None]]] = {}
     for attempt in attempts:
-        by_case.setdefault(attempt.case_id, []).append((attempt.outcome, attempt.score))
+        by_case.setdefault(attempt.case_id, []).append(
+            (attempt.outcome, attempt.inferred_type, attempt.score)
+        )
     repeated = [results for results in by_case.values() if len(results) > 1]
     stable = sum(len(set(results)) == 1 for results in repeated)
     return Rate(count=stable, total=len(repeated))
@@ -222,48 +247,61 @@ def render_report(
         f"{info.runs_per_case} runs per case · {len(models)} models · prompt version "
         f"`{info.prompts_version}` · {status}",
         _section("Results per model", _summary_table(summaries)),
-        _section("How to read it", _READING_NOTE),
+        _section("How to read it", _reading_note(models)),
         _section("Per case", _case_table(models, cases, attempts)),
         _section("Pending name checks", _pending_table(attempts)),
         _section("Failed requests", _failures_table(attempts)),
-        _section("Spending", "\n".join(f"- {line}" for line in info.spend_lines)),
+        _section("Spending", _spending(info, attempts)),
     ]
     return "\n\n".join(sections) + "\n"
 
 
-_READING_NOTE = (
-    "A failed or invalid request counts as wrong for the name, category and area. "
-    "Hallucinated names are answered requests that named a thing on cases labelled 'none', "
-    "over checks that are settled; 'pending' counts free-text answers nobody has judged yet "
-    "(listed below), which are unscored and never count as clean. "
-    "The type is not scored: it is an input here, as the decision model's answer is in "
-    "production, and picks the schema. Latency "
-    "is over requests that got a reply. Cost per save is the mean charge OpenRouter "
-    "reported per request, answered or invalid; 'at estimate' counts requests without a "
-    "reported charge, which the spending ledger keeps at their estimates. "
-    "A stable case ended the same way in every run. "
-    f"The baseline is `{BASELINE_MODEL_ID}`, the stopgap since 1 Dec 2026."
-)
+def _reading_note(models: Sequence[CandidateModel]) -> str:
+    framed = [model.model_id for model in models if model.media_input is MediaInput.FRAMES]
+    frames = (
+        f"{', '.join(f'`{model_id}`' for model_id in framed)} takes no video, so it gets "
+        f"{FRAMES_PER_VIDEO} separate JPEG frames: the first frame at or after the middle of "
+        f"each of {FRAMES_PER_VIDEO} equal stretches of the video. "
+        if framed
+        else ""
+    )
+    return (
+        "Each attempt is two calls to the same model: the type step (production's type "
+        "question and options, with the post's text and media) and then production's "
+        "extraction request for the type it picked. The label is never sent; it is read "
+        "only to score. A failed or invalid attempt counts as wrong for the type, name, "
+        "category and area. Hallucinated names are answered attempts that named a thing on "
+        "cases labelled 'none', over checks that are settled; 'pending' counts free-text "
+        "answers nobody has judged yet (listed below), which are unscored and never count "
+        "as clean. Latency is both calls together, over attempts that got a reply. Cost per "
+        "save is the mean charge of an attempt whose every call OpenRouter priced, answered "
+        "or invalid; 'unknown' counts attempts with a reply that carried no usage, and "
+        "'estimate' attempts with a call that has only its estimate (no reply, or a reply "
+        "that was not JSON: the provider client drops its usage). A stable case ended the "
+        f"same way, with the same type, in every run. {frames}"
+        f"The baseline is `{BASELINE_MODEL_ID}`, the stopgap since 1 Dec 2026."
+    )
 
 
 def _summary_table(summaries: Sequence[ModelSummary]) -> str:
     rows = [
-        "| Model | Name correct | Hallucinated names | Category correct | Area correct "
-        "| Invalid or empty | Errors | Median latency | p90 latency | Cost per save "
-        "| Stable cases | Served by |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|",
+        "| Model | Type correct | Name correct | Hallucinated names | Category correct "
+        "| Area correct | Invalid or empty | Errors | Median latency | p90 latency "
+        "| Cost per save (measured) | Unknown / estimate | Stable cases | Served by |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for summary in summaries:
         label = f"`{summary.model_id}`"
         if summary.model_id == BASELINE_MODEL_ID:
             label += " (baseline)"
         rows.append(
-            f"| {label} | {summary.name_correct} | {_name_checks(summary)} "
-            f"| {summary.category_correct} | {summary.area_correct} "
+            f"| {label} | {summary.type_correct} | {summary.name_correct} "
+            f"| {_name_checks(summary)} | {summary.category_correct} | {summary.area_correct} "
             f"| {summary.invalid_output} | {summary.errors} "
             f"| {_seconds(summary.median_latency_seconds)} "
             f"| {_seconds(summary.slow_latency_seconds)} "
-            f"| {_cost(summary.mean_cost_usd, summary.counted_at_estimate)} "
+            f"| {_dollars(summary.mean_cost_usd)} "
+            f"| {summary.unknown_charges} / {summary.estimated_charges} "
             f"| {summary.stable_cases} | {_cell(', '.join(summary.providers)) or NOT_APPLICABLE} |"
         )
     return "\n".join(rows)
@@ -295,8 +333,8 @@ def _case_table(
             + " |"
         )
     legend = (
-        "Each cell counts runs: N name correct, H hallucinated name, P name check pending, "
-        "C category correct, A area correct, F failed or invalid."
+        "Each cell counts runs: T type correct, N name correct, H hallucinated name, "
+        "P name check pending, C category correct, A area correct, F failed or invalid."
     )
     return "\n".join(rows) + "\n\n" + legend
 
@@ -306,7 +344,7 @@ def _case_cell(case: VideoCase, attempts: Sequence[Attempt]) -> str:
         return NOT_APPLICABLE
     scores = [attempt.score for attempt in attempts if attempt.score is not None]
     runs = len(attempts)
-    parts = []
+    parts = [f"T {sum(attempt.inferred_type == case.expected.type for attempt in attempts)}/{runs}"]
     if case.expected.name != NONE_LABEL:
         parts.append(f"N {sum(score.name_correct is True for score in scores)}/{runs}")
     else:
@@ -327,10 +365,14 @@ def _failures_table(attempts: Sequence[Attempt]) -> str:
     failures = [attempt for attempt in attempts if attempt.outcome is not AttemptOutcome.ANSWERED]
     if not failures:
         return "None."
-    rows = ["| Case | Model | Run | Outcome | Error | Charge |", "|---|---|---|---|---|---|"]
+    rows = [
+        "| Case | Model | Run | Step | Outcome | Error | Charge |",
+        "|---|---|---|---|---|---|---|",
+    ]
     for attempt in sorted(failures, key=lambda item: (item.model_id, item.case_id, item.run)):
+        step = attempt.failed_step.value if attempt.failed_step is not None else NOT_APPLICABLE
         rows.append(
-            f"| {_cell(attempt.case_id)} | `{attempt.model_id}` | {attempt.run} "
+            f"| {_cell(attempt.case_id)} | `{attempt.model_id}` | {attempt.run} | {step} "
             f"| {attempt.outcome.value} | {_cell(attempt.error or '')} | {_charge(attempt)} |"
         )
     return "\n".join(rows)
@@ -359,6 +401,30 @@ def _pending_table(attempts: Sequence[Attempt]) -> str:
     return "\n".join(rows)
 
 
+def _spending(info: RunInfo, attempts: Sequence[Attempt]) -> str:
+    calls = [call for attempt in attempts for call in attempt.calls]
+    by_source = {
+        source: [call for call in calls if call.charge is source] for source in ChargeSource
+    }
+    measured = sum(call.cost_usd or 0.0 for call in by_source[ChargeSource.MEASURED])
+    lines = [
+        *info.spend_lines,
+        f"Calls priced by OpenRouter (measured): {len(by_source[ChargeSource.MEASURED])}, "
+        f"${measured:.5f} together",
+        f"Calls whose reply carried no usage (unknown): {len(by_source[ChargeSource.UNKNOWN])}",
+        "Calls with only their estimate (no reply, or a reply that was not JSON): "
+        f"{len(by_source[ChargeSource.ESTIMATE])}",
+    ]
+    reconciliation = (
+        "The measured total is what OpenRouter reported on the replies. For the real total, "
+        "add up this run's generations on OpenRouter's activity page (or compare the key's "
+        "usage before and after the run): the difference from the measured total is what "
+        "the unknown and estimate calls really cost. The ledger counts those at their "
+        "estimates, which are deliberately high."
+    )
+    return "\n".join(f"- {line}" for line in lines) + "\n\n" + reconciliation
+
+
 def _name_checks(summary: ModelSummary) -> str:
     pending = summary.pending_name_checks
     return (
@@ -369,11 +435,12 @@ def _name_checks(summary: ModelSummary) -> str:
 
 
 def _charge(attempt: Attempt) -> str:
-    if attempt.charge is ChargeSource.REPORTED and attempt.cost_usd is not None:
-        return f"${attempt.cost_usd:.5f} reported"
-    if attempt.charge is ChargeSource.NOT_REPORTED:
-        return "no usage on the reply; at estimate"
-    return "unavailable; at estimate"
+    cost = attempt.cost_usd
+    if attempt.charge is ChargeSource.MEASURED and cost is not None:
+        return f"${cost:.5f} measured"
+    if attempt.charge is ChargeSource.UNKNOWN:
+        return "a reply without usage; at estimate"
+    return "estimate"
 
 
 def _section(title: str, body: str) -> str:
@@ -384,9 +451,8 @@ def _seconds(value: float | None) -> str:
     return NOT_APPLICABLE if value is None else f"{value:.1f} s"
 
 
-def _cost(value: float | None, at_estimate: int) -> str:
-    text = NOT_APPLICABLE if value is None else f"${value:.5f}"
-    return f"{text} ({at_estimate} at estimate)" if at_estimate else text
+def _dollars(value: float | None) -> str:
+    return NOT_APPLICABLE if value is None else f"${value:.5f}"
 
 
 def _cell(value: str) -> str:

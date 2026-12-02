@@ -66,7 +66,7 @@ def test_the_fields_come_from_each_types_declaration() -> None:
 
 
 def test_a_place_with_the_right_name_area_and_category_scores_fully() -> None:
-    score = score_answer(expected(), place_answer(mention()))
+    score = score_answer(expected(), "place", place_answer(mention()))
 
     assert score.name_correct is True
     assert score.area_correct is True
@@ -78,7 +78,7 @@ def test_a_place_name_only_in_the_summary_is_not_the_named_thing() -> None:
     answer = place_answer()
     answer["summary"] = "Example Roasters in Karaköy."
 
-    score = score_answer(expected(), answer)
+    score = score_answer(expected(), "place", answer)
 
     assert score.name_correct is False
     assert score.area_correct is False
@@ -87,8 +87,8 @@ def test_a_place_name_only_in_the_summary_is_not_the_named_thing() -> None:
 def test_a_name_where_the_label_says_none_is_a_hallucination() -> None:
     label = expected(name=NONE_LABEL)
 
-    invented = score_answer(label, place_answer(mention(name="Invented Bistro")))
-    honest = score_answer(label, place_answer())
+    invented = score_answer(label, "place", place_answer(mention(name="Invented Bistro")))
+    honest = score_answer(label, "place", place_answer())
 
     assert invented.hallucinated_name is NameCheck.INVENTED
     assert honest.hallucinated_name is NameCheck.CLEAN
@@ -96,7 +96,7 @@ def test_a_name_where_the_label_says_none_is_a_hallucination() -> None:
 
 
 def test_an_unnamed_mention_with_only_an_area_is_not_a_hallucination() -> None:
-    score = score_answer(expected(name=NONE_LABEL), place_answer(mention(name=None)))
+    score = score_answer(expected(name=NONE_LABEL), "place", place_answer(mention(name=None)))
 
     assert score.hallucinated_name is NameCheck.CLEAN
     assert score.area_correct is True
@@ -111,13 +111,15 @@ def test_a_movie_title_is_its_named_thing() -> None:
         "entities": [{"title": "Arrival", "year_hint": 2016}],
     }
 
-    score = score_answer(label, answer)
+    score = score_answer(label, "movie", answer)
 
     assert (score.name_correct, score.area_correct, score.category_correct) == (True, None, True)
 
 
 def test_a_wrong_category_is_not_correct() -> None:
-    assert score_answer(expected(), place_answer(category="bakery")).category_correct is False
+    assert (
+        score_answer(expected(), "place", place_answer(category="bakery")).category_correct is False
+    )
 
 
 def generic_label() -> ExpectedAnswer:
@@ -131,7 +133,7 @@ def test_an_invented_team_in_a_generic_answer_is_pending_never_clean() -> None:
         "tags": ["derby"],
     }
 
-    score = score_answer(generic_label(), answer)
+    score = score_answer(generic_label(), None, answer)
 
     assert score.hallucinated_name is NameCheck.PENDING
     assert score.category_correct is True
@@ -141,7 +143,36 @@ def test_a_generic_answer_with_the_labelled_name_anywhere_is_correct() -> None:
     label = expected("none", name=("Galatasaray",), area=NONE_LABEL, category=("football",))
     answer = {"summary": "Galatasaray fans sing.", "category": "football", "tags": []}
 
-    score = score_answer(label, answer)
+    score = score_answer(label, None, answer)
 
     assert score.name_correct is True
     assert score.hallucinated_name is NameCheck.NOT_APPLICABLE
+
+
+def test_the_answer_is_read_through_the_schema_of_the_type_the_model_picked() -> None:
+    # Labelled a place, but the model picked no type: its free text is searched.
+    answer = {"summary": "Example Roasters in Karaköy.", "category": "cafe", "tags": []}
+
+    score = score_answer(expected(), None, answer)
+
+    assert (score.name_correct, score.area_correct) == (True, True)
+
+
+def test_an_area_the_picked_schema_has_no_field_for_is_found_in_its_text() -> None:
+    label = expected("movie", name=("Arrival",), area=("Montana",), category=("movie",))
+    answer = {
+        "summary": "Arrival, shot in Montana.",
+        "category": "movie",
+        "tags": [],
+        "entities": [{"title": "Arrival", "year_hint": None}],
+    }
+
+    assert score_answer(label, "movie", answer).area_correct is True
+
+
+def test_a_place_answer_on_a_case_labelled_none_is_checked_automatically() -> None:
+    label = expected("none", name=NONE_LABEL, area=NONE_LABEL, category=("cafe",))
+
+    score = score_answer(label, "place", place_answer(mention(name="Invented Bistro")))
+
+    assert score.hallucinated_name is NameCheck.INVENTED

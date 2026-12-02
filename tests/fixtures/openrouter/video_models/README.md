@@ -7,3 +7,5 @@ Every value is invented: no caption, transcript, media, key or user id from a re
 | File | Endpoint | What it shows |
 |---|---|---|
 | `chat_completion_video_place.json` | `POST /api/v1/chat/completions` | A video model's escalation answer for a place, served under a dated model id by an unpinned provider, with its charge in `usage.cost` |
+
+The tests also answer the comparison's type step with this file, its `content` replaced by an invented `{"type": ...}` object and its charge by an invented one.

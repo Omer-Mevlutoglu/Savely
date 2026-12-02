@@ -1,10 +1,9 @@
-"""The frame grid, made by real ffmpeg from an invented video whose brightness tells the time.
+"""The sampled frames, taken by real ffmpeg from an invented video whose brightness tells the time.
 
 Each frame of the clock video is one flat grey whose brightness grows with its
 timestamp. Decoding the video gives a table from brightness to time; decoding
-each tile of the grid and looking its brightness up gives the moment the tile
-shows. A grid of the middle of 8 equal stretches of a 16-second video must show
-about 1, 3, ..., 15 seconds.
+each sampled frame and looking its brightness up gives the moment it shows.
+The middle of 8 equal stretches of a 16-second video is 1, 3, ..., 15 seconds.
 
 Skipped without ffmpeg, as the pipeline's own ffmpeg tests are. CI installs
 ffmpeg and fails on skipped tests.
@@ -17,12 +16,8 @@ from pathlib import Path
 
 import pytest
 
-from scripts.spikes.video_models.media import FfmpegMediaReader
-from scripts.spikes.video_models.settings import (
-    CONTACT_SHEET_COLUMNS,
-    CONTACT_SHEET_ROWS,
-    FRAMES_PER_VIDEO,
-)
+from scripts.spikes.video_models.media import FfmpegMediaReader, frame_times
+from scripts.spikes.video_models.settings import FRAMES_PER_VIDEO
 
 FFMPEG = shutil.which("ffmpeg")
 FFPROBE = shutil.which("ffprobe")
@@ -36,7 +31,7 @@ FRAMES_PER_SECOND = 24
 VIDEO_SECONDS = 16
 # Luma 20 at 0 s, rising 13 levels a second: inside video range for the whole clip.
 BRIGHTNESS = "20+T*13"
-# A tile's edges blur into its neighbours in the JPEG, so only its middle is read.
+# A frame's edges blur in the JPEG, so only its middle is read.
 TILE_MARGIN_PIXELS = 12
 # Half a second either side: a frame taken at the end of a stretch is a second off.
 TOLERANCE_SECONDS = 0.5
@@ -84,25 +79,10 @@ def frame_brightness(pixels: bytes) -> list[float]:
     return [statistics.fmean(pixels[start : start + size]) for start in range(0, len(pixels), size)]
 
 
-def tile_brightness(pixels: bytes) -> list[float]:
-    """Return the mean grey of the middle of each grid tile, left to right, top to bottom."""
-    width = SIDE_PIXELS * CONTACT_SHEET_COLUMNS
-    means = []
-    for row in range(CONTACT_SHEET_ROWS):
-        for column in range(CONTACT_SHEET_COLUMNS):
-            values = [
-                pixels[y * width + x]
-                for y in range(
-                    row * SIDE_PIXELS + TILE_MARGIN_PIXELS,
-                    (row + 1) * SIDE_PIXELS - TILE_MARGIN_PIXELS,
-                )
-                for x in range(
-                    column * SIDE_PIXELS + TILE_MARGIN_PIXELS,
-                    (column + 1) * SIDE_PIXELS - TILE_MARGIN_PIXELS,
-                )
-            ]
-            means.append(statistics.fmean(values))
-    return means
+def middle_brightness(pixels: bytes) -> float:
+    """Return the mean grey of the middle of one decoded frame; its edges blur in the JPEG."""
+    span = range(TILE_MARGIN_PIXELS, SIDE_PIXELS - TILE_MARGIN_PIXELS)
+    return statistics.fmean(pixels[y * SIDE_PIXELS + x] for y in span for x in span)
 
 
 def time_of(brightness: float, by_frame: list[float]) -> float:
@@ -112,7 +92,7 @@ def time_of(brightness: float, by_frame: list[float]) -> float:
 
 
 @needs_ffmpeg
-async def test_the_grid_shows_the_middle_of_each_stretch(tmp_path: Path) -> None:
+async def test_each_frame_shows_the_middle_of_its_stretch(tmp_path: Path) -> None:
     assert FFMPEG is not None and FFPROBE is not None
     video = tmp_path / "clock.mp4"
     await make_clock_video(video)
@@ -122,10 +102,12 @@ async def test_the_grid_shows_the_middle_of_each_stretch(tmp_path: Path) -> None
 
     duration = await reader.duration_seconds(video)
     assert duration is not None
-    grid = tmp_path / "grid.jpg"
-    grid.write_bytes(await reader.contact_sheet(video, duration))
     by_frame = frame_brightness(await grey_pixels(video))
-    shown = [time_of(value, by_frame) for value in tile_brightness(await grey_pixels(grid))]
+    shown = []
+    for index, at_seconds in enumerate(frame_times(duration)):
+        frame = tmp_path / f"frame-{index}.jpg"
+        frame.write_bytes(await reader.frame(video, at_seconds))
+        shown.append(time_of(middle_brightness(await grey_pixels(frame)), by_frame))
 
     stretch = VIDEO_SECONDS / FRAMES_PER_VIDEO
     midpoints = [stretch * (index + 0.5) for index in range(FRAMES_PER_VIDEO)]

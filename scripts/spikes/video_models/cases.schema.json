@@ -2,7 +2,7 @@
   "$defs": {
     "ExpectedAnswer": {
       "additionalProperties": false,
-      "description": "What a correct answer says about a post.\n\nAttributes:\n    type: The built-in type that picks the schema, or \"none\" for a post\n        without one.\n    category: Accepted wordings of the open category, e.g. \"restaurant\".\n    name: Accepted wordings of the named thing (venue, title, team,\n        player), or \"none\" when the post shows none.\n    area: Accepted wordings of where it is, or \"none\".\n    notes: Free text for the person reading the report.",
+      "description": "What a correct answer says about a post.\n\nAttributes:\n    type: The built-in type a correct answer picks, or \"none\" for a post\n        without one.\n    category: Accepted wordings of the open category, e.g. \"restaurant\".\n    name: Accepted wordings of the named thing (venue, title, team,\n        player), or \"none\" when the post shows none.\n    area: Accepted wordings of where it is, or \"none\".\n    notes: Free text for the person reading the report.",
       "properties": {
         "type": {
           "minLength": 1,

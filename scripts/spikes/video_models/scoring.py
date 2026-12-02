@@ -8,12 +8,15 @@ matches "seafood restaurant". Letters that are not an accented form of another
 letter are kept: the dotless ı stays, so a label that accepts "Kadikoy" for
 "Kadıköy" lists both. A label lists every wording it accepts.
 
-**Where each part is looked for** (`answers.py`): the named thing in the name
-fields of the answer's mentions (a place's `name`, a movie's `title`), the area
-in their area field (a place's `area_hint`), the category in `category`. A name
-or area only in the summary does not count there: search reads the mention
-fields. An answer without mentions (no type, or `study`) is free text only, so
-a labelled name is looked for anywhere in it.
+**Where each part is looked for** depends on the answer's own schema, the one
+of the type the candidate picked, never the label's (`answers.py`). The named
+thing is in the name fields of the answer's mentions (a place's `name`, a
+movie's `title`) and the area in their area field (a place's `area_hint`), as
+search reads them; a name or area only in the summary does not count there.
+An answer without mentions (no type, or `study`), or a part its schema has no
+field for (a movie's area), is looked for anywhere in the answer's text. The
+category is the answer's `category`. Whether the picked type is right is
+scored on its own, next to these.
 
 **A hallucinated name** is a name given when the label says the post shows
 none. With mentions, it is checked automatically: a mention with a name is
@@ -104,30 +107,30 @@ def contains_wording(text: str, wording: str) -> bool:
     return f" {target} " in f" {normalize(text)} "
 
 
-def score_answer(expected: ExpectedAnswer, document: Mapping[str, object]) -> AnswerScore:
+def score_answer(
+    expected: ExpectedAnswer, answer_type: str | None, document: Mapping[str, object]
+) -> AnswerScore:
     """Compare a schema-valid answer with the case's label.
 
     Args:
         expected: The label.
-        document: The video model's answer, already checked against the type's schema.
+        answer_type: The type the candidate picked, whose schema the answer
+            follows; `None` for none.
+        document: The video model's answer, already checked against that schema.
 
     Returns:
         The score.
     """
-    fields = answer_fields(expected.type_name)
+    fields = answer_fields(answer_type)
     has_mentions = bool(fields.name_fields)
-    names = (
-        _mention_values(document, fields.name_fields)
-        if has_mentions
-        else list(_all_texts(document))
-    )
+    names = _values(document, fields.name_fields)
     category = document.get(_CATEGORY_FIELD)
     return AnswerScore(
         name_correct=_found(expected.name, names),
         hallucinated_name=_name_check(expected, names, has_mentions=has_mentions),
         category_correct=isinstance(category, str)
         and any(contains_wording(category, wording) for wording in expected.category),
-        area_correct=_found(expected.area, _mention_values(document, fields.area_fields)),
+        area_correct=_found(expected.area, _values(document, fields.area_fields)),
     )
 
 
@@ -143,6 +146,13 @@ def _found(accepted: str | tuple[str, ...], texts: list[str]) -> bool | None:
     if accepted == NONE_LABEL:
         return None
     return any(contains_wording(text, wording) for text in texts for wording in accepted)
+
+
+def _values(document: Mapping[str, object], field_names: frozenset[str]) -> list[str]:
+    """The mention fields' values, or every text of the answer when there are no such fields."""
+    if field_names:
+        return _mention_values(document, field_names)
+    return list(_all_texts(document))
 
 
 def _mention_values(document: Mapping[str, object], field_names: frozenset[str]) -> list[str]:

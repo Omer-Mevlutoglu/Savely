@@ -1,5 +1,4 @@
 import json
-import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +12,7 @@ from scripts.spikes.video_models.production import (
     env_example_values,
     production_pipeline_settings,
 )
+from scripts.spikes.video_models.runner import CALLS_PER_ATTEMPT
 from scripts.spikes.video_models.settings import (
     API_KEY_ENVIRONMENT_VARIABLE,
     CANDIDATE_MODELS,
@@ -31,7 +31,8 @@ from tests.spikes.video_support import (
 
 FAKE_KEY = "sk-test-not-a-real-key"
 CASES = 2
-ALL_REQUESTS = CASES * len(CANDIDATE_MODELS) * RUNS_PER_CASE
+ALL_ATTEMPTS = CASES * len(CANDIDATE_MODELS) * RUNS_PER_CASE
+ALL_REQUESTS = ALL_ATTEMPTS * CALLS_PER_ATTEMPT
 
 
 @pytest.fixture
@@ -122,15 +123,29 @@ def test_live_run_in_ci_sends_nothing_and_writes_no_report(
 
 
 @pytest.mark.usefixtures("with_key")
-def test_a_case_production_never_escalates_is_refused_before_any_request(
-    tmp_path: Path,
-) -> None:
-    line = case_line(write_media(tmp_path / "media"), type_name="none", area=NONE_LABEL)
+def test_a_mixed_run_of_every_kind_of_post_reaches_every_model(tmp_path: Path) -> None:
+    labels: dict[str, dict[str, Any]] = {
+        "cafe": {},
+        "film": {"type_name": "movie", "area": NONE_LABEL, "category": ("movie",)},
+        "lesson": {"type_name": "study", "name": NONE_LABEL, "area": NONE_LABEL},
+        "match": {"type_name": "none", "name": ("Galatasaray",), "category": ("football",)},
+        "song": {"type_name": "none", "name": NONE_LABEL, "area": NONE_LABEL},
+    }
+    lines = [
+        case_line(write_media(tmp_path / "media", f"{name}.mp4"), case_id=name, **label)
+        for name, label in labels.items()
+    ]
+    output = tmp_path / "out"
     fake = FakeOpenRouter()
 
-    assert run(live_arguments(write_cases(tmp_path, [line]), tmp_path / "out"), fake) == 1
+    assert run(live_arguments(write_cases(tmp_path, lines), output, cap="20"), fake) == 0
 
-    assert fake.requests == []
+    document = json.loads((output / "report.json").read_text("utf-8"))
+    attempted = {(item["case_id"], item["model_id"]) for item in document["attempts"]}
+    assert attempted == {
+        (line["id"], model.model_id) for line in lines for model in CANDIDATE_MODELS
+    }
+    assert len(fake.requests) == len(lines) * len(CANDIDATE_MODELS) * RUNS_PER_CASE * 2
 
 
 @pytest.mark.usefixtures("with_key")
@@ -208,7 +223,7 @@ def test_live_run_writes_both_reports_without_the_key_or_private_captions(
     assert len(fake.requests) == ALL_REQUESTS
     markdown = (output / "report.md").read_text("utf-8")
     document = json.loads((output / "report.json").read_text("utf-8"))
-    assert len(document["attempts"]) == ALL_REQUESTS
+    assert len(document["attempts"]) == ALL_ATTEMPTS
     assert [model["model_id"] for model in document["models"]] == [
         model.model_id for model in CANDIDATE_MODELS
     ]
@@ -218,19 +233,6 @@ def test_live_run_writes_both_reports_without_the_key_or_private_captions(
     written = markdown + json.dumps(document) + capsys.readouterr().out
     assert FAKE_KEY not in written
     assert PRIVATE_CAPTION not in written
-
-
-@pytest.mark.usefixtures("with_key")
-def test_the_media_copies_are_deleted_after_the_run(
-    cases_file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    temporary = tmp_path / "temporary"
-    temporary.mkdir()
-    monkeypatch.setattr(tempfile, "tempdir", str(temporary))
-
-    assert run(live_arguments(cases_file, tmp_path / "out"), FakeOpenRouter()) == 0
-
-    assert list(temporary.iterdir()) == []
 
 
 @pytest.mark.usefixtures("with_key")
@@ -265,7 +267,7 @@ def test_a_run_that_breaks_midway_still_writes_what_it_spent(
     document = json.loads((output / "report.json").read_text("utf-8"))
     assert document["spend"]["run_finished"] is False
     assert document["spend"]["unconfirmed_this_run_usd"] > 0
-    assert len(document["attempts"]) < ALL_REQUESTS
+    assert len(document["attempts"]) < ALL_ATTEMPTS
     assert "stopped early" in (output / "report.md").read_text("utf-8")
 
 
@@ -315,11 +317,19 @@ def generic_report(tmp_path: Path) -> tuple[Path, Path]:
         "model_id": CANDIDATE_MODELS[0].model_id,
         "run": 1,
         "outcome": "answered",
-        "latency_seconds": 2.5,
-        "cost_usd": 0.001,
-        "charge": "reported",
-        "served_model": CANDIDATE_MODELS[0].model_id,
-        "provider": "Google AI Studio",
+        "failed_step": None,
+        "inferred_type": "none",
+        "calls": [
+            {
+                "step": step,
+                "latency_seconds": 1.25,
+                "cost_usd": 0.0005,
+                "charge": "measured",
+                "served_model": CANDIDATE_MODELS[0].model_id,
+                "provider": "Google AI Studio",
+            }
+            for step in ("type", "extraction")
+        ],
         "error": None,
         "answer": answer,
         "score": {

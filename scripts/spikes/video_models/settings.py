@@ -21,12 +21,13 @@ RUNS_PER_CASE = 3
 # Requests in flight at the same time.
 CONCURRENT_REQUESTS = 4
 
-# A model that takes no video gets one JPEG grid of this many frames. Production's
-# escalation sends exactly one media part, so the frames travel as one image.
+# A model that takes no video gets this many separate JPEG frames, one from the
+# middle of each equal stretch of the video, each no taller than this. Eight
+# frames cover a 60-second reel every 7.5 s. Frames are never enlarged, and the
+# stored copies are `MEDIA_STORED_HEIGHT_PIXELS` tall (360 in `.env.example`).
 FRAMES_PER_VIDEO = 8
-CONTACT_SHEET_COLUMNS = 4
-CONTACT_SHEET_ROWS = 2
-FRAME_HEIGHT_PIXELS = 480
+FRAME_MAX_HEIGHT_PIXELS = 720
+FRAME_MIME_TYPE = "image/jpeg"
 MEDIA_TOOL_TIMEOUT_SECONDS = 60.0
 MEDIA_TOOL_STOP_TIMEOUT_SECONDS = 5.0
 DEFAULT_FFMPEG_PATH = "ffmpeg"
@@ -35,7 +36,7 @@ DEFAULT_FFPROBE_PATH = "ffprobe"
 # Rough token counts for the worst-case estimate; each is generous on purpose.
 # Gemini documents about 300 tokens per second of video with sound at default resolution.
 VIDEO_TOKENS_PER_SECOND = 300
-# Per frame of the grid, and for an image case.
+# Per frame, and for an image case.
 IMAGE_TOKENS = 1600
 # Two characters per token is generous for Latin scripts and close for others.
 TEXT_CHARACTERS_PER_TOKEN = 2
@@ -55,12 +56,12 @@ class MediaInput(StrEnum):
 
     Attributes:
         VIDEO: The stored video file itself, as production sends it.
-        CONTACT_SHEET: One JPEG grid of `FRAMES_PER_VIDEO` frames, for a model
-            that takes images only.
+        FRAMES: `FRAMES_PER_VIDEO` separate JPEG frames, for a model that takes
+            images only.
     """
 
     VIDEO = "video"
-    CONTACT_SHEET = "contact_sheet"
+    FRAMES = "frames"
 
 
 @dataclass(frozen=True)
@@ -98,8 +99,6 @@ CANDIDATE_MODELS: tuple[CandidateModel, ...] = (
     CandidateModel("z-ai/glm-5.3-flash", MediaInput.VIDEO, False, 0.225, 0.75),
     # The ticket's $0.15 / $0.60 is DeepSeek's own endpoint, which doubles at peak
     # hours; other endpoints charge from $0.02 / $0.20 up to $0.60 / $2.40.
-    CandidateModel(
-        "deepseek/deepseek-v4.1-flash-1017", MediaInput.CONTACT_SHEET, False, 0.60, 2.40
-    ),
+    CandidateModel("deepseek/deepseek-v4.1-flash-1017", MediaInput.FRAMES, False, 0.60, 2.40),
 )
 BASELINE_MODEL_ID = CANDIDATE_MODELS[0].model_id

@@ -13,22 +13,21 @@ A line looks like this (on one line in the file):
                   "notes": "the name is only on the cup sleeve"}}
 
 `category`, `name` and `area` list every wording that counts as right. `name`
-and `area` are "none" instead when the post shows no such thing. `type` is a
-built-in type, or "none" for a post without one (sport, music, ...). Media is
-what the fetch step stores: an MP4 video or a JPEG image. An `area` can only be
-labelled for a type whose answer has an area field (a place's, not a movie's).
+and `area` are "none" instead when the post shows no such thing. `type` is the
+built-in type a correct answer picks, or "none" for a post without one (sport,
+music, scenery that isn't a venue, ...). Media is what the fetch step stores:
+an MP4 video or a JPEG image.
 
-**Only what production escalates can be sent.** Production sends a post to the
-video model only when its type has a resolver (`place`, `movie`) and the text
-named nothing (`docs/ARCHITECTURE.md` §3.3). `require_escalated_types` refuses
-other cases before a run; re-scoring a finished report reads any label.
+**The label is never shown to a model.** Every case runs, whatever its type.
+The candidate works out the type itself; the label is read only afterwards,
+to score its answers.
 """
 
 import json
 from collections.abc import Sequence
 from enum import StrEnum
 from pathlib import Path
-from typing import Annotated, Final, Literal, Self
+from typing import Annotated, Final, Literal
 
 from pydantic import (
     BaseModel,
@@ -37,11 +36,9 @@ from pydantic import (
     StringConstraints,
     ValidationError,
     field_validator,
-    model_validator,
 )
 
 from app.types.registry import CONTENT_TYPES, UnknownContentTypeError
-from scripts.spikes.video_models.answers import answer_fields
 
 # What a label says when the post shows no such thing.
 NONE_LABEL: Final = "none"
@@ -69,7 +66,7 @@ class ExpectedAnswer(BaseModel):
     """What a correct answer says about a post.
 
     Attributes:
-        type: The built-in type that picks the schema, or "none" for a post
+        type: The built-in type a correct answer picks, or "none" for a post
             without one.
         category: Accepted wordings of the open category, e.g. "restaurant".
         name: Accepted wordings of the named thing (venue, title, team,
@@ -96,12 +93,6 @@ class ExpectedAnswer(BaseModel):
         except UnknownContentTypeError as error:
             raise ValueError(f"type must be '{NONE_LABEL}' or a built-in type") from error
         return value
-
-    @model_validator(mode="after")
-    def _area_only_where_the_answer_has_one(self) -> Self:
-        if self.area != NONE_LABEL and not answer_fields(self.type_name).area_fields:
-            raise ValueError(f"a {self.type} answer has no area field, so area must be 'none'")
-        return self
 
     @property
     def type_name(self) -> str | None:
@@ -208,22 +199,3 @@ def _require_unique_ids(cases: Sequence[VideoCase]) -> None:
     duplicates = sorted({case_id for case_id in ids if ids.count(case_id) > 1})
     if duplicates:
         raise CaseFileError(f"case ids must be unique; repeated: {', '.join(duplicates)}")
-
-
-def require_escalated_types(cases: Sequence[VideoCase]) -> None:
-    """Refuse cases that production never sends to the video model.
-
-    Args:
-        cases: The cases of a run.
-
-    Raises:
-        CaseFileError: If a case has no type, or a type without a resolver. The
-            message names the case.
-    """
-    for case in cases:
-        type_name = case.expected.type_name
-        if type_name is None or CONTENT_TYPES.get(type_name).resolver is None:
-            raise CaseFileError(
-                f"case {case.id}: type {case.expected.type} has no resolver, so production "
-                "never sends it to the video model; it can't be part of a run"
-            )

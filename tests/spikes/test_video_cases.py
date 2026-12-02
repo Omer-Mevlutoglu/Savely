@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+from app.pipeline.steps.classify import NONE_OF_THESE
 from scripts.spikes.video_models import cases as cases_module
 from scripts.spikes.video_models.cases import (
     NONE_LABEL,
@@ -10,7 +11,6 @@ from scripts.spikes.video_models.cases import (
     MediaKind,
     VideoCase,
     load_cases,
-    require_escalated_types,
 )
 from scripts.spikes.video_models.settings import REPOSITORY_ROOT
 from tests.spikes.video_support import PRIVATE_CAPTION, case_line, write_cases, write_media
@@ -38,21 +38,18 @@ def test_a_valid_file_loads_every_case_in_order(tmp_path: Path) -> None:
     assert loaded[1].expected.name == NONE_LABEL
 
 
-@pytest.mark.parametrize("type_name", ["study", "none"])
-def test_a_type_production_never_escalates_cannot_be_sent(tmp_path: Path, type_name: str) -> None:
-    line = case_line(write_media(tmp_path / "m"), type_name=type_name, area=NONE_LABEL)
-    cases = load_cases(write_cases(tmp_path, [line]), REPOSITORY_ROOT)
+@pytest.mark.parametrize("type_name", ["place", "movie", "study", "none"])
+def test_a_label_of_any_type_loads_with_any_area(tmp_path: Path, type_name: str) -> None:
+    line = case_line(write_media(tmp_path / "m"), type_name=type_name, area=("Istanbul",))
 
-    with pytest.raises(CaseFileError, match="production never sends it to the video model"):
-        require_escalated_types(cases)
+    (case,) = load_cases(write_cases(tmp_path, [line]), REPOSITORY_ROOT)
+
+    assert case.expected.type == type_name
+    assert case.expected.area == ("Istanbul",)
 
 
-def test_an_area_for_a_type_without_an_area_field_is_refused(tmp_path: Path) -> None:
-    line = case_line(write_media(tmp_path / "m"), type_name="movie", category=("movie",))
-    path = write_cases(tmp_path, [line])
-
-    with pytest.raises(CaseFileError, match="area must be 'none'"):
-        load_cases(path, REPOSITORY_ROOT)
+def test_the_none_label_is_productions_none_of_these_option() -> None:
+    assert NONE_LABEL == NONE_OF_THESE
 
 
 @pytest.mark.parametrize(

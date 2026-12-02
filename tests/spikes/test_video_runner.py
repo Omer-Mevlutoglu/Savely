@@ -6,27 +6,33 @@ from typing import Any
 import httpx
 import pytest
 
+from app.models.base import ChoiceQuestion
 from app.models.factory import open_http_client
+from app.models.fakes import FakeClassifier
 from app.pipeline.media.storage import LocalMediaStore
 from app.pipeline.prompts import PIPELINE_PROMPTS
+from app.pipeline.steps.classify import PostClassifier
 from app.types.registry import CONTENT_TYPES
 from scripts.spikes.model_choices.budget import SpendCapExceededError, SpendLedger
 from scripts.spikes.video_models.cases import NONE_LABEL, VideoCase
-from scripts.spikes.video_models.media import PreparedMedia, prepare_media
+from scripts.spikes.video_models.media import prepare_media
 from scripts.spikes.video_models.production import (
     candidate_model_settings,
     production_pipeline_settings,
 )
 from scripts.spikes.video_models.report import summarize
 from scripts.spikes.video_models.runner import (
+    CALLS_PER_ATTEMPT,
+    TYPE_SCHEMA_NAME,
     Attempt,
     AttemptOutcome,
     ChargeSource,
     ComparisonSetup,
+    Step,
     build_generators,
-    estimate_request_usd,
+    estimate_call_usd,
     run_comparison,
-    store_media,
+    type_options,
 )
 from scripts.spikes.video_models.scoring import NameCheck
 from scripts.spikes.video_models.settings import (
@@ -39,9 +45,11 @@ from scripts.spikes.video_models.settings import (
     MediaInput,
 )
 from tests.spikes.video_support import (
+    FRAME_BYTES,
+    PLACE_ANSWER,
     PRIVATE_CAPTION,
     REPLY_COST,
-    SHEET_BYTES,
+    TYPE_COST,
     VIDEO_SECONDS,
     FakeMediaReader,
     FakeOpenRouter,
@@ -51,31 +59,33 @@ from tests.spikes.video_support import (
 )
 
 VIDEO_MODEL = CANDIDATE_MODELS[0]
-SHEET_MODEL = next(
-    model for model in CANDIDATE_MODELS if model.media_input is MediaInput.CONTACT_SHEET
-)
+FRAMES_MODEL = next(model for model in CANDIDATE_MODELS if model.media_input is MediaInput.FRAMES)
 GENEROUS_CAP = 100.0
 FAKE_KEY = "sk-test-not-a-real-key"
 PIPELINE = production_pipeline_settings()
-
-
 NAMED = ("Example Roasters",)
+INVALID_CHARGE = 0.04
 
 
-async def prepared_cases(
-    tmp_path: Path, count: int = 1, name: object = NAMED
-) -> tuple[list[VideoCase], list[PreparedMedia]]:
-    cases = [
-        VideoCase.model_validate(
-            case_line(
-                write_media(tmp_path / "media", f"case-{index}.mp4"),
-                case_id=f"case-{index}",
-                name=name,
-            )
+def labelled_case(
+    tmp_path: Path,
+    index: int = 0,
+    *,
+    type_name: str = "place",
+    name: object = NAMED,
+    area: object = ("Kadıköy",),
+    category: object = ("cafe", "coffee shop"),
+) -> VideoCase:
+    return VideoCase.model_validate(
+        case_line(
+            write_media(tmp_path / "media", f"case-{index}.mp4"),
+            case_id=f"case-{index}",
+            type_name=type_name,
+            name=name,
+            area=area,
+            category=category,
         )
-        for index in range(count)
-    ]
-    return cases, list(await prepare_media(cases, FakeMediaReader()))
+    )
 
 
 async def compare(
@@ -83,19 +93,18 @@ async def compare(
     fake: FakeOpenRouter,
     models: Sequence[CandidateModel],
     *,
-    cases: int = 1,
+    cases: Sequence[VideoCase] | None = None,
     runs: int = 1,
     ledger: SpendLedger | None = None,
-    name: object = NAMED,
 ) -> list[Attempt]:
-    case_list, media = await prepared_cases(tmp_path, cases, name)
-    store = LocalMediaStore(tmp_path / "store")
+    case_list = list(cases) if cases is not None else [labelled_case(tmp_path)]
+    media = list(await prepare_media(case_list, FakeMediaReader()))
     attempts: list[Attempt] = []
     key_settings = candidate_model_settings(FAKE_KEY, models[0].model_id)
     async with open_http_client(key_settings, fake.transport()) as http_client:
         setup = ComparisonSetup(
             generators=build_generators(http_client, models, FAKE_KEY),
-            store=store,
+            store=LocalMediaStore(tmp_path / "never-used"),
             temperature=PIPELINE.extraction_temperature,
             max_output_tokens=PIPELINE.extraction_max_output_tokens,
         )
@@ -104,7 +113,6 @@ async def compare(
             models,
             case_list,
             media,
-            await store_media(store, media),
             runs,
             ledger or SpendLedger(cap_usd=GENEROUS_CAP, spent_before_usd=0.0),
             attempts,
@@ -116,89 +124,161 @@ def media_parts(body: dict[str, Any]) -> list[dict[str, Any]]:
     return [part for part in body["messages"][1]["content"] if part["type"] != "text"]
 
 
-async def test_a_video_model_gets_productions_escalation_request_with_the_video(
+def post_text_part(body: dict[str, Any]) -> dict[str, Any]:
+    return dict(body["messages"][1]["content"][0])
+
+
+EXPECTED_POST_TEXT = PIPELINE_PROMPTS.extraction_input.format(
+    collection="Food", caption=PRIVATE_CAPTION, transcript=PIPELINE_PROMPTS.missing_value
+)
+
+
+async def test_the_type_step_asks_productions_type_question_with_the_post_and_media(
     tmp_path: Path,
 ) -> None:
     fake = FakeOpenRouter()
 
     await compare(tmp_path, fake, [VIDEO_MODEL])
 
-    (body,) = fake.bodies
+    (body,) = fake.type_bodies()
     assert body["model"] == VIDEO_MODEL.model_id
     assert body["messages"][0] == {
         "role": "system",
-        "content": PIPELINE_PROMPTS.extraction_system + "\n\n" + PIPELINE_PROMPTS.escalation_system,
+        "content": PIPELINE_PROMPTS.classify_type_question,
     }
-    assert body["messages"][1]["content"][0] == {
-        "type": "text",
-        "text": PIPELINE_PROMPTS.extraction_input.format(
-            collection="Food", caption=PRIVATE_CAPTION, transcript=PIPELINE_PROMPTS.missing_value
-        ),
-    }
+    assert post_text_part(body) == {"type": "text", "text": EXPECTED_POST_TEXT}
     (video,) = media_parts(body)
     assert video["video_url"]["url"] == (
         "data:video/mp4;base64," + base64.b64encode(b"synthetic video").decode()
     )
     schema = body["response_format"]["json_schema"]
-    assert schema["strict"] is True
-    assert schema["schema"] == CONTENT_TYPES.extraction_schema("place").model_json_schema()
+    assert (schema["name"], schema["strict"]) == (TYPE_SCHEMA_NAME, True)
+    assert schema["schema"]["properties"]["type"]["enum"] == list(type_options())
     assert (body["temperature"], body["max_tokens"]) == (
         PIPELINE.extraction_temperature,
         PIPELINE.extraction_max_output_tokens,
     )
 
 
-async def test_an_image_only_model_gets_the_frame_grid_as_one_image(tmp_path: Path) -> None:
-    fake = FakeOpenRouter()
-
-    await compare(tmp_path, fake, [SHEET_MODEL])
-
-    (image,) = media_parts(fake.bodies[0])
-    assert image["image_url"]["url"] == (
-        "data:image/jpeg;base64," + base64.b64encode(SHEET_BYTES).decode()
+async def test_the_type_options_and_question_are_the_ones_production_asks() -> None:
+    classifier = FakeClassifier()
+    production = PostClassifier(
+        classifier, CONTENT_TYPES, PIPELINE_PROMPTS, is_list_min_probability=0.5
     )
 
+    await production.classify([], caption=None, collection=None)
 
-async def test_an_answer_is_scored_and_its_charge_model_and_provider_kept(tmp_path: Path) -> None:
+    (_, questions) = classifier.calls[0]
+    (type_question,) = [question for question in questions if isinstance(question, ChoiceQuestion)]
+    assert dict(type_question.options) == type_options()
+    assert type_question.instructions == PIPELINE_PROMPTS.classify_type_question
+
+
+@pytest.mark.parametrize("picked", ["place", "movie", "study", NONE_LABEL])
+async def test_the_extraction_step_is_productions_request_for_the_type_the_model_picked(
+    tmp_path: Path, picked: str
+) -> None:
+    fake = FakeOpenRouter(lambda request, body: fixture_reply(PLACE_ANSWER), type_answer=picked)
+
+    await compare(tmp_path, fake, [VIDEO_MODEL])
+
+    (body,) = fake.extraction_bodies()
+    type_name = None if picked == NONE_LABEL else picked
+    assert body["messages"][0] == {
+        "role": "system",
+        "content": PIPELINE_PROMPTS.extraction_system + "\n\n" + PIPELINE_PROMPTS.escalation_system,
+    }
+    assert post_text_part(body) == {"type": "text", "text": EXPECTED_POST_TEXT}
+    schema = body["response_format"]["json_schema"]["schema"]
+    assert schema == CONTENT_TYPES.extraction_schema(type_name).model_json_schema()
+
+
+async def test_the_label_never_reaches_a_request(tmp_path: Path) -> None:
+    named_place = labelled_case(tmp_path, category=("cafe",))
+    untyped = labelled_case(
+        tmp_path, type_name="none", name=NONE_LABEL, area=NONE_LABEL, category=("x",)
+    )
+    first, second = FakeOpenRouter(), FakeOpenRouter()
+
+    await compare(tmp_path, first, [VIDEO_MODEL], cases=[named_place])
+    await compare(tmp_path, second, [VIDEO_MODEL], cases=[untyped])
+
+    assert first.bodies == second.bodies
+    assert "Example Roasters" not in str(first.bodies)
+
+
+async def test_an_image_only_model_gets_the_frames_in_both_steps(tmp_path: Path) -> None:
+    fake = FakeOpenRouter()
+
+    await compare(tmp_path, fake, [FRAMES_MODEL])
+
+    for body in fake.bodies:
+        parts = media_parts(body)
+        assert len(parts) == FRAMES_PER_VIDEO
+        assert {part["image_url"]["url"] for part in parts} == {
+            "data:image/jpeg;base64," + base64.b64encode(FRAME_BYTES).decode()
+        }
+
+
+async def test_an_answer_is_scored_with_its_type_charges_and_providers(tmp_path: Path) -> None:
     ledger = SpendLedger(cap_usd=GENEROUS_CAP, spent_before_usd=0.0)
 
     (attempt,) = await compare(tmp_path, FakeOpenRouter(), [VIDEO_MODEL], ledger=ledger)
 
     assert attempt.outcome is AttemptOutcome.ANSWERED
-    assert attempt.cost_usd == REPLY_COST
-    assert attempt.served_model == "google/gemini-3.5-flash-lite-20260721"
-    assert attempt.provider == "Google AI Studio"
+    assert attempt.inferred_type == "place"
+    assert [call.step for call in attempt.calls] == [Step.TYPE, Step.EXTRACTION]
+    assert {call.provider for call in attempt.calls} == {"Google AI Studio"}
+    assert attempt.calls[1].served_model == "google/gemini-3.5-flash-lite-20260721"
+    assert attempt.charge is ChargeSource.MEASURED
+    assert attempt.cost_usd == pytest.approx(TYPE_COST + REPLY_COST)
     assert attempt.score is not None
     assert (attempt.score.name_correct, attempt.score.area_correct) == (True, True)
-    assert attempt.score.category_correct is True
-    assert ledger.returned_usd == REPLY_COST
+    assert ledger.returned_usd == pytest.approx(TYPE_COST + REPLY_COST)
     assert ledger.unconfirmed_usd == 0.0
 
 
-async def test_an_answer_that_names_nothing_is_the_candidates_own(tmp_path: Path) -> None:
-    nothing = {"summary": "A café.", "category": "cafe", "tags": [], "entities": []}
-    fake = FakeOpenRouter(lambda request, body: fixture_reply(nothing))
+async def test_a_generic_answer_is_scored_in_its_free_text(tmp_path: Path) -> None:
+    case = labelled_case(
+        tmp_path, type_name="none", name=("Galatasaray",), area=NONE_LABEL, category=("football",)
+    )
+    answer = {"summary": "Galatasaray fans in a stadium.", "category": "football", "tags": []}
+    fake = FakeOpenRouter(lambda request, body: fixture_reply(answer), type_answer=NONE_LABEL)
 
-    (attempt,) = await compare(tmp_path, fake, [VIDEO_MODEL], name=NONE_LABEL)
+    (attempt,) = await compare(tmp_path, fake, [VIDEO_MODEL], cases=[case])
 
-    assert attempt.answer == nothing
+    assert attempt.inferred_type == NONE_LABEL
     assert attempt.score is not None
-    assert attempt.score.hallucinated_name is NameCheck.CLEAN
-    assert attempt.score.category_correct is True
+    assert (attempt.score.name_correct, attempt.score.category_correct) == (True, True)
 
 
-async def test_every_case_goes_to_every_model_in_every_run(tmp_path: Path) -> None:
+async def test_every_case_goes_to_every_model_in_every_run_in_two_calls(tmp_path: Path) -> None:
     fake = FakeOpenRouter()
+    cases = [labelled_case(tmp_path, index) for index in range(2)]
 
-    attempts = await compare(tmp_path, fake, CANDIDATE_MODELS, cases=2, runs=3)
+    attempts = await compare(tmp_path, fake, CANDIDATE_MODELS, cases=cases, runs=3)
 
     keys = {(attempt.case_id, attempt.model_id, attempt.run) for attempt in attempts}
     assert len(attempts) == len(keys) == 2 * len(CANDIDATE_MODELS) * 3
-    assert len(fake.requests) == len(attempts)
+    assert len(fake.requests) == len(attempts) * CALLS_PER_ATTEMPT
+
+
+async def test_a_type_that_is_not_an_option_ends_the_attempt_as_invalid(tmp_path: Path) -> None:
+    fake = FakeOpenRouter(type_reply=lambda request, body: fixture_reply({"type": "sport"}))
+
+    (attempt,) = await compare(tmp_path, fake, [VIDEO_MODEL])
+
+    assert attempt.outcome is AttemptOutcome.INVALID_OUTPUT
+    assert attempt.failed_step is Step.TYPE
+    assert attempt.inferred_type is None
+    assert fake.extraction_bodies() == []
+    assert attempt.calls[0].charge is ChargeSource.MEASURED
 
 
 async def test_a_failed_call_is_an_error_and_is_not_retried(tmp_path: Path) -> None:
-    fake = FakeOpenRouter(lambda request, body: httpx.Response(503, json={"error": {"code": 503}}))
+    fake = FakeOpenRouter(
+        type_reply=lambda request, body: httpx.Response(503, json={"error": {"code": 503}})
+    )
     ledger = SpendLedger(cap_usd=GENEROUS_CAP, spent_before_usd=0.0)
 
     (attempt,) = await compare(tmp_path, fake, [VIDEO_MODEL], ledger=ledger)
@@ -206,40 +286,78 @@ async def test_a_failed_call_is_an_error_and_is_not_retried(tmp_path: Path) -> N
     assert len(fake.requests) == 1
     assert fake.requests[0].headers["Authorization"] == f"Bearer {FAKE_KEY}"
     assert attempt.outcome is AttemptOutcome.ERROR
+    assert attempt.failed_step is Step.TYPE
     assert attempt.error is not None
     assert "HTTP 503" in attempt.error
-    assert attempt.cost_usd is None
+    assert attempt.charge is ChargeSource.ESTIMATE
     assert ledger.unconfirmed_usd > 0
 
 
-@pytest.mark.parametrize(
-    "content",
-    ["this is not JSON", ""],
-    ids=["not-json", "empty"],
-)
-async def test_a_reply_that_is_not_json_is_invalid_output(tmp_path: Path, content: str) -> None:
-    fake = FakeOpenRouter(lambda request, body: fixture_reply(content))
+async def test_a_failed_extraction_keeps_the_type_the_model_picked(tmp_path: Path) -> None:
+    fake = FakeOpenRouter(lambda request, body: httpx.Response(503, json={"error": {"code": 503}}))
 
     (attempt,) = await compare(tmp_path, fake, [VIDEO_MODEL])
 
-    assert attempt.outcome is AttemptOutcome.INVALID_OUTPUT
-    assert attempt.score is None
+    assert attempt.outcome is AttemptOutcome.ERROR
+    assert attempt.failed_step is Step.EXTRACTION
+    assert attempt.inferred_type == "place"
+    assert [call.charge for call in attempt.calls] == [
+        ChargeSource.MEASURED,
+        ChargeSource.ESTIMATE,
+    ]
 
 
-async def test_a_reply_that_breaks_the_schema_is_invalid_and_its_charge_kept(
+async def test_a_reply_without_a_charge_is_unknown(tmp_path: Path) -> None:
+    fake = FakeOpenRouter(lambda request, body: fixture_reply(cost=None))
+
+    (attempt,) = await compare(tmp_path, fake, [VIDEO_MODEL])
+
+    assert attempt.outcome is AttemptOutcome.ANSWERED
+    assert attempt.charge is ChargeSource.UNKNOWN
+    assert attempt.cost_usd is None
+
+
+@pytest.mark.parametrize(
+    ("content", "charge", "measured_attempts", "at_estimate"),
+    [
+        ({"summary": "s", "category": "c"}, ChargeSource.MEASURED, 3, 0),
+        ("not JSON", ChargeSource.ESTIMATE, 0, 3),
+        ("", ChargeSource.ESTIMATE, 0, 3),
+    ],
+    ids=["schema-invalid-json", "not-json", "empty"],
+)
+async def test_an_all_invalid_run_reaches_the_ledger_and_the_cost_summary(
     tmp_path: Path,
+    content: object,
+    charge: ChargeSource,
+    measured_attempts: int,
+    at_estimate: int,
 ) -> None:
-    fake = FakeOpenRouter(lambda request, body: fixture_reply({"summary": "s", "category": "c"}))
+    fake = FakeOpenRouter(lambda request, body: fixture_reply(content, cost=INVALID_CHARGE))
     ledger = SpendLedger(cap_usd=GENEROUS_CAP, spent_before_usd=0.0)
+    case = labelled_case(tmp_path)
+    (media,) = await prepare_media([case], FakeMediaReader())
+    estimate = estimate_call_usd(VIDEO_MODEL, case, media, PIPELINE.extraction_max_output_tokens)
 
-    (attempt,) = await compare(tmp_path, fake, [VIDEO_MODEL], ledger=ledger)
+    attempts = await compare(tmp_path, fake, [VIDEO_MODEL], cases=[case], runs=3, ledger=ledger)
+    summary = summarize(VIDEO_MODEL.model_id, [case], attempts)
 
-    assert attempt.outcome is AttemptOutcome.INVALID_OUTPUT
-    assert attempt.cost_usd == REPLY_COST
-    assert ledger.unconfirmed_usd == 0.0
+    assert {attempt.outcome for attempt in attempts} == {AttemptOutcome.INVALID_OUTPUT}
+    assert {attempt.failed_step for attempt in attempts} == {Step.EXTRACTION}
+    assert {attempt.calls[1].charge for attempt in attempts} == {charge}
+    assert summary.estimated_charges == at_estimate
+    assert summary.type_correct.count == 3
+    if measured_attempts:
+        assert summary.mean_cost_usd == pytest.approx(TYPE_COST + INVALID_CHARGE)
+        assert ledger.returned_usd == pytest.approx(3 * (TYPE_COST + INVALID_CHARGE))
+        assert ledger.unconfirmed_usd == 0.0
+    else:
+        assert summary.mean_cost_usd is None
+        assert ledger.returned_usd == pytest.approx(3 * TYPE_COST)
+        assert ledger.unconfirmed_usd == pytest.approx(3 * estimate)
 
 
-async def test_a_request_that_could_pass_the_cap_is_never_sent(tmp_path: Path) -> None:
+async def test_a_call_that_could_pass_the_cap_is_never_sent(tmp_path: Path) -> None:
     fake = FakeOpenRouter()
     ledger = SpendLedger(cap_usd=1e-9, spent_before_usd=0.0)
 
@@ -250,15 +368,19 @@ async def test_a_request_that_could_pass_the_cap_is_never_sent(tmp_path: Path) -
     assert fake.requests == []
 
 
-async def test_estimates_follow_the_media_the_model_sees(tmp_path: Path) -> None:
-    (case,), (media,) = await prepared_cases(tmp_path)
+async def test_estimates_follow_the_media_the_model_sees_and_ignore_the_label(
+    tmp_path: Path,
+) -> None:
+    case = labelled_case(tmp_path)
+    other_label = labelled_case(tmp_path, type_name="none", name=NONE_LABEL, area=NONE_LABEL)
+    (media,) = await prepare_media([case], FakeMediaReader())
     max_tokens = PIPELINE.extraction_max_output_tokens
     video = CandidateModel("a/video", MediaInput.VIDEO, True, 1.0, 0.0)
-    sheet = CandidateModel("a/sheet", MediaInput.CONTACT_SHEET, False, 1.0, 0.0)
+    frames = CandidateModel("a/frames", MediaInput.FRAMES, False, 1.0, 0.0)
     output_only = CandidateModel("a/output", MediaInput.VIDEO, True, 0.0, 1.0)
 
-    media_difference = estimate_request_usd(video, case, media, max_tokens) - (
-        estimate_request_usd(sheet, case, media, max_tokens)
+    media_difference = estimate_call_usd(video, case, media, max_tokens) - estimate_call_usd(
+        frames, case, media, max_tokens
     )
 
     assert media_difference == pytest.approx(
@@ -266,89 +388,22 @@ async def test_estimates_follow_the_media_the_model_sees(tmp_path: Path) -> None
         * (VIDEO_SECONDS * VIDEO_TOKENS_PER_SECOND - FRAMES_PER_VIDEO * IMAGE_TOKENS)
         / TOKENS_PER_MILLION
     )
-    assert estimate_request_usd(output_only, case, media, max_tokens) == pytest.approx(
+    assert estimate_call_usd(output_only, case, media, max_tokens) == pytest.approx(
         2 * max_tokens / TOKENS_PER_MILLION
     )
-
-
-INVALID_CHARGE = 0.04
-
-
-async def test_a_charged_reply_that_breaks_the_schema_counts_its_charge(tmp_path: Path) -> None:
-    fake = FakeOpenRouter(
-        lambda request, body: fixture_reply({"summary": "s", "category": "c"}, cost=INVALID_CHARGE)
+    assert estimate_call_usd(video, case, media, max_tokens) == estimate_call_usd(
+        video, other_label, media, max_tokens
     )
-    ledger = SpendLedger(cap_usd=GENEROUS_CAP, spent_before_usd=0.0)
-
-    (attempt,) = await compare(tmp_path, fake, [VIDEO_MODEL], ledger=ledger)
-
-    assert attempt.outcome is AttemptOutcome.INVALID_OUTPUT
-    assert attempt.charge is ChargeSource.REPORTED
-    assert attempt.cost_usd == INVALID_CHARGE
-    assert ledger.returned_usd == INVALID_CHARGE
-    assert ledger.unconfirmed_usd == 0.0
 
 
-async def test_a_charged_reply_that_is_not_json_stays_counted_at_its_estimate(
-    tmp_path: Path,
-) -> None:
-    # The provider interface raises on a reply that is not JSON and drops its usage,
-    # so the charge is unavailable here; it must still be counted, never dropped.
-    fake = FakeOpenRouter(lambda request, body: fixture_reply("not JSON", cost=INVALID_CHARGE))
-    ledger = SpendLedger(cap_usd=GENEROUS_CAP, spent_before_usd=0.0)
-    (case,), (media,) = await prepared_cases(tmp_path / "estimate")
-    estimate = estimate_request_usd(VIDEO_MODEL, case, media, PIPELINE.extraction_max_output_tokens)
+async def test_a_name_check_on_a_generic_answer_waits_for_a_person(tmp_path: Path) -> None:
+    case = labelled_case(
+        tmp_path, type_name="none", name=NONE_LABEL, area=NONE_LABEL, category=("music",)
+    )
+    answer = {"summary": "A crowd sings along.", "category": "concert", "tags": []}
+    fake = FakeOpenRouter(lambda request, body: fixture_reply(answer), type_answer=NONE_LABEL)
 
-    (attempt,) = await compare(tmp_path, fake, [VIDEO_MODEL], ledger=ledger)
+    (attempt,) = await compare(tmp_path, fake, [VIDEO_MODEL], cases=[case])
 
-    assert attempt.outcome is AttemptOutcome.INVALID_OUTPUT
-    assert attempt.charge is ChargeSource.UNAVAILABLE
-    assert attempt.cost_usd is None
-    assert ledger.unconfirmed_usd == pytest.approx(estimate)
-
-
-async def test_a_reply_without_a_charge_is_marked_as_not_reported(tmp_path: Path) -> None:
-    fake = FakeOpenRouter(lambda request, body: fixture_reply(cost=None))
-
-    (attempt,) = await compare(tmp_path, fake, [VIDEO_MODEL])
-
-    assert attempt.outcome is AttemptOutcome.ANSWERED
-    assert attempt.charge is ChargeSource.NOT_REPORTED
-    assert attempt.cost_usd is None
-
-
-@pytest.mark.parametrize(
-    ("content", "charge", "summary_cost", "at_estimate"),
-    [
-        ({"summary": "s", "category": "c"}, ChargeSource.REPORTED, INVALID_CHARGE, 0),
-        ("not JSON", ChargeSource.UNAVAILABLE, None, 3),
-    ],
-    ids=["schema-invalid-json", "not-json"],
-)
-async def test_an_all_invalid_run_reaches_the_ledger_and_the_cost_summary(
-    tmp_path: Path,
-    content: object,
-    charge: ChargeSource,
-    summary_cost: float | None,
-    at_estimate: int,
-) -> None:
-    fake = FakeOpenRouter(lambda request, body: fixture_reply(content, cost=INVALID_CHARGE))
-    ledger = SpendLedger(cap_usd=GENEROUS_CAP, spent_before_usd=0.0)
-    (case,), (media,) = await prepared_cases(tmp_path / "labels")
-    estimate = estimate_request_usd(VIDEO_MODEL, case, media, PIPELINE.extraction_max_output_tokens)
-
-    attempts = await compare(tmp_path, fake, [VIDEO_MODEL], runs=3, ledger=ledger)
-    summary = summarize(VIDEO_MODEL.model_id, [case], attempts)
-
-    assert {attempt.outcome for attempt in attempts} == {AttemptOutcome.INVALID_OUTPUT}
-    assert {attempt.charge for attempt in attempts} == {charge}
-    assert summary.invalid_output.count == 3
-    assert summary.counted_at_estimate == at_estimate
-    if summary_cost is None:
-        assert summary.mean_cost_usd is None
-        assert ledger.returned_usd == 0.0
-        assert ledger.unconfirmed_usd == pytest.approx(3 * estimate)
-    else:
-        assert summary.mean_cost_usd == pytest.approx(summary_cost)
-        assert ledger.returned_usd == pytest.approx(3 * INVALID_CHARGE)
-        assert ledger.unconfirmed_usd == 0.0
+    assert attempt.score is not None
+    assert attempt.score.hallucinated_name is NameCheck.PENDING

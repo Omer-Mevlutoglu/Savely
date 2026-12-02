@@ -4,7 +4,13 @@ import pytest
 
 from scripts.spikes.video_models.cases import NONE_LABEL, VideoCase
 from scripts.spikes.video_models.report import Rate, RunInfo, render_report, summarize
-from scripts.spikes.video_models.runner import Attempt, AttemptOutcome, ChargeSource
+from scripts.spikes.video_models.runner import (
+    Attempt,
+    AttemptOutcome,
+    CallRecord,
+    ChargeSource,
+    Step,
+)
 from scripts.spikes.video_models.scoring import AnswerScore, NameCheck
 from scripts.spikes.video_models.settings import BASELINE_MODEL_ID, CANDIDATE_MODELS
 from tests.spikes.video_support import case_line
@@ -53,19 +59,31 @@ def attempt(
     latency: float = 1.0,
     cost: float | None = None,
     charge: ChargeSource | None = None,
+    inferred_type: str | None = "place",
 ) -> Attempt:
+    """One attempt whose type step cost nothing and whose extraction step is as given."""
     if charge is None:
-        charge = ChargeSource.REPORTED if cost is not None else ChargeSource.NOT_REPORTED
+        charge = ChargeSource.MEASURED if cost is not None else ChargeSource.UNKNOWN
+    answered = outcome is AttemptOutcome.ANSWERED
+    calls = (
+        CallRecord(Step.TYPE, 0.0, 0.0, ChargeSource.MEASURED, MODEL, "Google AI Studio"),
+        CallRecord(
+            Step.EXTRACTION,
+            latency,
+            cost,
+            charge,
+            MODEL if answered else None,
+            "Google AI Studio" if answered else None,
+        ),
+    )
     return Attempt(
         case_id=case_id,
         model_id=MODEL,
         run=run,
         outcome=outcome,
-        latency_seconds=latency,
-        cost_usd=cost,
-        charge=charge,
-        served_model=MODEL,
-        provider="Google AI Studio" if outcome is AttemptOutcome.ANSWERED else None,
+        failed_step=None if answered else Step.EXTRACTION,
+        inferred_type=inferred_type,
+        calls=calls,
         error="ModelUnavailableError: HTTP 503" if outcome is AttemptOutcome.ERROR else None,
         answer=None,
         score=score,
@@ -75,8 +93,8 @@ def attempt(
 ATTEMPTS = [
     attempt("named", 1, AttemptOutcome.ANSWERED, RIGHT, latency=2.0, cost=0.002),
     attempt("named", 2, AttemptOutcome.ANSWERED, RIGHT, latency=4.0, cost=0.004),
-    attempt("named", 3, AttemptOutcome.ERROR, latency=60.0, charge=ChargeSource.UNAVAILABLE),
-    attempt("unnamed", 1, AttemptOutcome.ANSWERED, INVENTED, latency=3.0),
+    attempt("named", 3, AttemptOutcome.ERROR, latency=60.0, charge=ChargeSource.ESTIMATE),
+    attempt("unnamed", 1, AttemptOutcome.ANSWERED, INVENTED, latency=3.0, inferred_type="movie"),
     attempt("unnamed", 2, AttemptOutcome.INVALID_OUTPUT, latency=5.0),
     attempt("unnamed", 3, AttemptOutcome.ANSWERED, INVENTED, latency=1.0, cost=0.003),
 ]
@@ -86,6 +104,7 @@ def test_failures_count_as_wrong_and_each_rate_has_its_own_base() -> None:
     summary = summarize(MODEL, [NAMED, UNNAMED], ATTEMPTS)
 
     assert summary.attempts == 6
+    assert summary.type_correct == Rate(5, 6)
     assert summary.name_correct == Rate(2, 3)
     assert summary.area_correct == Rate(2, 3)
     assert summary.category_correct == Rate(2, 6)
@@ -94,13 +113,13 @@ def test_failures_count_as_wrong_and_each_rate_has_its_own_base() -> None:
     assert summary.errors == Rate(1, 6)
 
 
-def test_latency_leaves_out_failed_calls_and_cost_is_per_answered_save() -> None:
+def test_latency_leaves_out_failed_calls_and_cost_is_per_measured_save() -> None:
     summary = summarize(MODEL, [NAMED, UNNAMED], ATTEMPTS)
 
     assert summary.median_latency_seconds == 3.0
     assert summary.slow_latency_seconds == 5.0
     assert summary.mean_cost_usd == pytest.approx(0.003)
-    assert summary.counted_at_estimate == 3
+    assert (summary.unknown_charges, summary.estimated_charges) == (2, 1)
     assert summary.providers == ("Google AI Studio",)
 
 
@@ -128,12 +147,13 @@ def test_the_report_has_a_row_per_model_the_cases_and_the_failures() -> None:
 
     report = render_report(CANDIDATE_MODELS, [NAMED, UNNAMED], ATTEMPTS, info)
 
-    assert f"| `{MODEL}` (baseline) | 2/3 (67%) | 2/2 (100%) |" in report
-    assert "| 0/2 (0%) | Google AI Studio |" in report
+    assert f"| `{MODEL}` (baseline) | 5/6 (83%) | 2/3 (67%) | 2/2 (100%) |" in report
+    assert "| $0.00300 | 2 / 1 | 0/2 (0%) | Google AI Studio |" in report
     for model in CANDIDATE_MODELS[1:]:
         assert f"| `{model.model_id}` | n/a |" in report
-    assert "| named | place | Example Roasters | N 2/3, C 2/3, A 2/3, F 1 |" in report
-    assert "| unnamed | place | none | H 2/3, C 0/3, F 1 |" in report
+    assert "| named | place | Example Roasters | T 3/3, N 2/3, C 2/3, A 2/3, F 1 |" in report
+    assert "| unnamed | place | none | T 2/3, H 2/3, C 0/3, F 1 |" in report
+    assert "| named | `google/gemini-3.5-flash-lite` | 3 | extraction | error |" in report
     assert "ModelUnavailableError: HTTP 503" in report
     assert "stopped early" in report
     assert "- Charged this run: $0.00900" in report
@@ -143,19 +163,19 @@ def test_a_charged_invalid_reply_counts_in_the_cost_per_save() -> None:
     attempts = [
         attempt("named", 1, AttemptOutcome.ANSWERED, RIGHT, cost=0.002),
         attempt("named", 2, AttemptOutcome.INVALID_OUTPUT, cost=0.04),
-        attempt("named", 3, AttemptOutcome.INVALID_OUTPUT, charge=ChargeSource.UNAVAILABLE),
+        attempt("named", 3, AttemptOutcome.INVALID_OUTPUT, charge=ChargeSource.ESTIMATE),
     ]
 
     summary = summarize(MODEL, [NAMED], attempts)
 
     assert summary.mean_cost_usd == pytest.approx(0.021)
-    assert summary.counted_at_estimate == 1
+    assert summary.estimated_charges == 1
 
 
 def test_a_pending_name_check_is_shown_as_unscored_and_never_as_clean() -> None:
     attempts = [
-        attempt("match", 1, AttemptOutcome.ANSWERED, PENDING),
-        attempt("match", 2, AttemptOutcome.ANSWERED, INVENTED),
+        attempt("match", 1, AttemptOutcome.ANSWERED, PENDING, inferred_type="none"),
+        attempt("match", 2, AttemptOutcome.ANSWERED, INVENTED, inferred_type="none"),
     ]
     info = RunInfo(prompts_version="v", runs_per_case=2, spend_lines=(), finished=True)
 
@@ -166,3 +186,20 @@ def test_a_pending_name_check_is_shown_as_unscored_and_never_as_clean() -> None:
     assert summary.pending_name_checks == 1
     assert "| 1/1 (100%), 1 pending |" in report
     assert "| match | `google/gemini-3.5-flash-lite` | 1 |" in report
+
+
+def test_the_spending_section_counts_each_kind_of_charge_and_explains_reconciling() -> None:
+    attempts = [
+        attempt("named", 1, AttemptOutcome.ANSWERED, RIGHT, cost=0.002),
+        attempt("named", 2, AttemptOutcome.INVALID_OUTPUT, charge=ChargeSource.ESTIMATE),
+        attempt("named", 3, AttemptOutcome.ANSWERED, RIGHT),
+    ]
+    info = RunInfo(prompts_version="v", runs_per_case=3, spend_lines=(), finished=True)
+
+    report = render_report(CANDIDATE_MODELS, [NAMED], attempts, info)
+
+    spending = report.split("### Spending")[1]
+    assert "- Calls priced by OpenRouter (measured): 4, $0.00200 together" in spending
+    assert "- Calls whose reply carried no usage (unknown): 1" in spending
+    assert "not JSON): 1" in spending
+    assert "activity page" in spending

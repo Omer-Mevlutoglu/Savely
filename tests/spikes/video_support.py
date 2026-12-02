@@ -8,13 +8,16 @@ from typing import Any
 
 import httpx
 
+from scripts.spikes.video_models.runner import TYPE_SCHEMA_NAME
+
 FIXTURE = (
     Path(__file__).parents[1] / "fixtures/openrouter/video_models/chat_completion_video_place.json"
 )
 VIDEO_SECONDS = 20.0
-SHEET_BYTES = b"synthetic frame grid"
+FRAME_BYTES = b"synthetic jpeg frame"
 PRIVATE_CAPTION = "a private caption that must never reach a log line"
 REPLY_COST = 0.0013885
+TYPE_COST = 0.0004
 
 PLACE_ANSWER: dict[str, object] = {
     "summary": "A café with a flat white, its name on the sign.",
@@ -67,23 +70,23 @@ def write_media(folder: Path, name: str = "cafe.mp4", data: bytes = b"synthetic 
 
 
 class FakeMediaReader:
-    """Reports a fixed length and returns a synthetic frame grid, recording every call."""
+    """Reports a fixed length and returns the same synthetic frame, recording every call."""
 
     def __init__(self, duration_seconds: float | None = VIDEO_SECONDS) -> None:
         """Create the fake with the length it reports for every video."""
         self.duration = duration_seconds
         self.probed: list[Path] = []
-        self.sheets: list[tuple[Path, float]] = []
+        self.frames_at: list[float] = []
 
     async def duration_seconds(self, source: Path) -> float | None:
         """Record the probe and return the fixed length."""
         self.probed.append(source)
         return self.duration
 
-    async def contact_sheet(self, source: Path, duration_seconds: float) -> bytes:
-        """Record the request and return a synthetic JPEG."""
-        self.sheets.append((source, duration_seconds))
-        return SHEET_BYTES
+    async def frame(self, source: Path, at_seconds: float) -> bytes:
+        """Record where a frame was taken and return a synthetic JPEG."""
+        self.frames_at.append(at_seconds)
+        return FRAME_BYTES
 
 
 Answer = Callable[[httpx.Request, dict[str, Any]], httpx.Response]
@@ -100,12 +103,30 @@ def fixture_reply(content: object = None, *, cost: object = REPLY_COST) -> httpx
     return httpx.Response(200, json=body)
 
 
-class FakeOpenRouter:
-    """Answers chat completions from the fixture, and keeps every request it saw."""
+def is_type_step(body: dict[str, Any]) -> bool:
+    """Whether a chat completion request is the type step's."""
+    return bool(body["response_format"]["json_schema"]["name"] == TYPE_SCHEMA_NAME)
 
-    def __init__(self, answer: Answer | None = None) -> None:
-        """Create the fake; `answer` replaces the fixture reply for every request."""
+
+class FakeOpenRouter:
+    """Answers chat completions from the fixture, and keeps every request it saw.
+
+    The type step is answered with `type_answer`, the extraction step with a
+    place. `answer` replaces the extraction step's reply, `type_reply` the type
+    step's.
+    """
+
+    def __init__(
+        self,
+        answer: Answer | None = None,
+        *,
+        type_answer: object = "place",
+        type_reply: Answer | None = None,
+    ) -> None:
+        """Create the fake."""
         self.answer = answer
+        self.type_answer = type_answer
+        self.type_reply = type_reply
         self.requests: list[httpx.Request] = []
         self.bodies: list[dict[str, Any]] = []
 
@@ -114,6 +135,10 @@ class FakeOpenRouter:
         self.requests.append(request)
         body = json.loads(request.content)
         self.bodies.append(body)
+        if is_type_step(body):
+            if self.type_reply is not None:
+                return self.type_reply(request, body)
+            return fixture_reply({"type": self.type_answer}, cost=TYPE_COST)
         if self.answer is not None:
             return self.answer(request, body)
         return fixture_reply(copy.deepcopy(PLACE_ANSWER))
@@ -122,6 +147,10 @@ class FakeOpenRouter:
         """Return an httpx transport that sends every request here."""
         return httpx.MockTransport(self)
 
-    def bodies_for(self, model_id: str) -> list[dict[str, Any]]:
-        """Return the request bodies sent to one model."""
-        return [body for body in self.bodies if body["model"] == model_id]
+    def type_bodies(self) -> list[dict[str, Any]]:
+        """Return the type step's request bodies."""
+        return [body for body in self.bodies if is_type_step(body)]
+
+    def extraction_bodies(self) -> list[dict[str, Any]]:
+        """Return the extraction step's request bodies."""
+        return [body for body in self.bodies if not is_type_step(body)]

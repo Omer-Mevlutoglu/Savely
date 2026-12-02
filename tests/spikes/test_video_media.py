@@ -3,18 +3,17 @@ from pathlib import Path
 
 import pytest
 
-from app.pipeline.steps.fetch import MediaKind as StoredMediaKind
+from app.models.base import Image, Video
 from scripts.spikes.video_models.cases import VideoCase
 from scripts.spikes.video_models.media import (
     FfmpegMediaReader,
     MediaPreparationError,
-    StoredFile,
     frame_times,
     prepare_media,
 )
-from scripts.spikes.video_models.settings import MediaInput
+from scripts.spikes.video_models.settings import FRAMES_PER_VIDEO, MediaInput
 from tests.spikes.video_support import (
-    SHEET_BYTES,
+    FRAME_BYTES,
     VIDEO_SECONDS,
     FakeMediaReader,
     case_line,
@@ -28,20 +27,22 @@ def media_case(tmp_path: Path, name: str = "cafe.mp4", case_id: str = "cafe") ->
     )
 
 
-async def test_a_video_is_kept_whole_and_gets_one_frame_grid(tmp_path: Path) -> None:
+def test_frames_are_taken_at_the_middle_of_equal_stretches() -> None:
+    assert frame_times(16.0) == (1.0, 3.0, 5.0, 7.0, 9.0, 11.0, 13.0, 15.0)
+
+
+async def test_a_video_is_kept_whole_and_sampled_into_separate_frames(tmp_path: Path) -> None:
     reader = FakeMediaReader()
-    case = media_case(tmp_path)
 
-    (prepared,) = await prepare_media([case], reader)
+    (prepared,) = await prepare_media([media_case(tmp_path)], reader)
 
-    assert reader.sheets == [(case.media_path, VIDEO_SECONDS)]
-    assert prepared.file_for(MediaInput.VIDEO) == StoredFile(
-        StoredMediaKind.VIDEO, b"synthetic video"
-    )
-    assert prepared.file_for(MediaInput.CONTACT_SHEET) == StoredFile(
-        StoredMediaKind.IMAGE, SHEET_BYTES
-    )
+    assert prepared.original == Video(data=b"synthetic video", mime_type="video/mp4")
     assert prepared.duration_seconds == VIDEO_SECONDS
+    assert reader.frames_at == list(frame_times(VIDEO_SECONDS))
+    assert len(prepared.frames) == FRAMES_PER_VIDEO
+    assert set(prepared.frames) == {Image(data=FRAME_BYTES, mime_type="image/jpeg")}
+    assert prepared.parts_for(MediaInput.VIDEO) == [prepared.original]
+    assert prepared.parts_for(MediaInput.FRAMES) == list(prepared.frames)
 
 
 async def test_an_image_is_shown_as_it_is_to_every_model(tmp_path: Path) -> None:
@@ -50,10 +51,10 @@ async def test_an_image_is_shown_as_it_is_to_every_model(tmp_path: Path) -> None
     (prepared,) = await prepare_media([media_case(tmp_path, "poster.jpg")], reader)
 
     assert reader.probed == []
-    assert reader.sheets == []
-    image = StoredFile(StoredMediaKind.IMAGE, b"synthetic video")
-    assert prepared.file_for(MediaInput.VIDEO) == image
-    assert prepared.file_for(MediaInput.CONTACT_SHEET) == image
+    assert reader.frames_at == []
+    image = Image(data=b"synthetic video", mime_type="image/jpeg")
+    assert prepared.parts_for(MediaInput.VIDEO) == [image]
+    assert prepared.parts_for(MediaInput.FRAMES) == [image]
 
 
 async def test_a_video_of_unknown_length_is_refused_with_its_case(tmp_path: Path) -> None:
@@ -77,47 +78,19 @@ def reader_for(program: str, timeout_seconds: float = 5.0) -> FfmpegMediaReader:
     )
 
 
-async def test_each_grid_frame_is_an_exact_seek_to_a_stretch_middle(tmp_path: Path) -> None:
+async def test_a_frame_is_an_exact_seek_and_one_jpeg_on_standard_output(tmp_path: Path) -> None:
     # Prints the arguments ffmpeg was given, one per line.
     program = fake_program(tmp_path, 'for argument in "$@"; do echo "$argument"; done')
     source = tmp_path / "cafe.mp4"
 
-    output = await reader_for(program).contact_sheet(source, 16.0)
+    output = await reader_for(program).frame(source, 3.0)
 
     arguments = output.decode().splitlines()
-    seeks = [arguments[index + 1] for index, value in enumerate(arguments) if value == "-ss"]
-    assert seeks == [f"{second:.6f}" for second in (1, 3, 5, 7, 9, 11, 13, 15)]
-    assert [arguments[index + 1] for index, value in enumerate(arguments) if value == "-i"] == [
-        str(source)
-    ] * 8
-    graph = arguments[arguments.index("-filter_complex") + 1]
-    assert graph.count("trim=end_frame=1") == 8
-    assert graph.endswith("concat=n=8:v=1:a=0,tile=4x2[grid]")
-    assert arguments[-9:] == [
-        "-map",
-        "[grid]",
-        "-frames:v",
-        "1",
-        "-f",
-        "image2pipe",
-        "-c:v",
-        "mjpeg",
-        "pipe:1",
-    ]
-
-
-def test_frames_are_taken_at_the_middle_of_equal_stretches() -> None:
-    assert frame_times(16.0) == (1.0, 3.0, 5.0, 7.0, 9.0, 11.0, 13.0, 15.0)
-
-
-async def test_the_same_video_always_gets_the_same_command(tmp_path: Path) -> None:
-    program = fake_program(tmp_path, 'echo "$@"')
-    reader = reader_for(program)
-
-    first = await reader.contact_sheet(tmp_path / "cafe.mp4", 23.5)
-    second = await reader.contact_sheet(tmp_path / "cafe.mp4", 23.5)
-
-    assert first == second
+    assert arguments.index("-ss") < arguments.index("-i")
+    assert arguments[arguments.index("-ss") + 1] == "3.000000"
+    assert arguments[arguments.index("-i") + 1] == str(source)
+    assert arguments[arguments.index("-vf") + 1] == "scale=-2:'min(720,ih)'"
+    assert arguments[-7:] == ["-frames:v", "1", "-f", "image2pipe", "-c:v", "mjpeg", "pipe:1"]
 
 
 @pytest.mark.parametrize(
@@ -134,11 +107,9 @@ async def test_ffmpeg_that_fails_writes_nothing_or_hangs_is_an_error(
     program = fake_program(tmp_path, script)
 
     with pytest.raises(MediaPreparationError, match=problem):
-        await reader_for(program, timeout_seconds).contact_sheet(tmp_path / "cafe.mp4", 8.0)
+        await reader_for(program, timeout_seconds).frame(tmp_path / "cafe.mp4", 1.0)
 
 
 async def test_a_missing_ffmpeg_is_an_error(tmp_path: Path) -> None:
     with pytest.raises(MediaPreparationError, match="could not be started"):
-        await reader_for(str(tmp_path / "no-such-program")).contact_sheet(
-            tmp_path / "cafe.mp4", 8.0
-        )
+        await reader_for(str(tmp_path / "no-such-program")).frame(tmp_path / "cafe.mp4", 1.0)

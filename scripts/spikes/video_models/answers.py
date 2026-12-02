@@ -8,7 +8,7 @@ mentions (`study`), has neither: its answer is free text only.
 """
 
 from dataclasses import dataclass
-from typing import get_args
+from typing import Annotated, get_args, get_origin
 
 from app.types.base import (
     MENTIONS_FIELD,
@@ -64,7 +64,7 @@ def answer_fields(type_name: str | None) -> AnswerFields:
         for name, field in mention.model_fields.items()
         if name not in area_fields
         and name not in vocabulary_fields(mention)
-        and str in (field.annotation, *get_args(field.annotation))
+        and _holds_text(field.annotation)
     )
     return AnswerFields(name_fields=name_fields, area_fields=area_fields)
 
@@ -76,3 +76,12 @@ def _mention_models(schema: type[EntityExtraction]) -> tuple[type[EntityMention]
         for mention in get_args(annotation)
         if isinstance(mention, type) and issubclass(mention, EntityMention)
     )
+
+
+def _holds_text(annotation: object) -> bool:
+    """Whether a field holds text: `str`, `str | None`, or either wrapped in `Annotated`."""
+    if annotation is str:
+        return True
+    if get_origin(annotation) is Annotated:
+        return _holds_text(get_args(annotation)[0])
+    return any(_holds_text(argument) for argument in get_args(annotation))

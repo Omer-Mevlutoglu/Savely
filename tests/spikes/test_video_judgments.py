@@ -11,7 +11,13 @@ from scripts.spikes.video_models.judgments import (
     apply_judgments,
     load_judgments,
 )
-from scripts.spikes.video_models.runner import Attempt, AttemptOutcome, ChargeSource
+from scripts.spikes.video_models.runner import (
+    Attempt,
+    AttemptOutcome,
+    CallRecord,
+    ChargeSource,
+    Step,
+)
 from scripts.spikes.video_models.scoring import AnswerScore, NameCheck
 from scripts.spikes.video_models.settings import BASELINE_MODEL_ID, REPOSITORY_ROOT
 
@@ -24,11 +30,12 @@ def pending_attempt(run: int = 1) -> Attempt:
         model_id=BASELINE_MODEL_ID,
         run=run,
         outcome=AttemptOutcome.ANSWERED,
-        latency_seconds=1.0,
-        cost_usd=0.001,
-        charge=ChargeSource.REPORTED,
-        served_model=BASELINE_MODEL_ID,
-        provider="Google AI Studio",
+        failed_step=None,
+        inferred_type="none",
+        calls=(
+            CallRecord(Step.TYPE, 0.5, 0.0004, ChargeSource.MEASURED, BASELINE_MODEL_ID, None),
+            CallRecord(Step.EXTRACTION, 1.0, 0.001, ChargeSource.MEASURED, BASELINE_MODEL_ID, None),
+        ),
         error=None,
         answer={**INVENTED_TEAM, "tags": []},
         score=AnswerScore(
