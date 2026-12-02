@@ -1,0 +1,191 @@
+"""The signup gate: the first stop of every message, before ingestion (decision record 0021).
+
+It reads each message in this order:
+
+1. **A tap on the Instagram confirmation** (`savely:signup:yes|no:<request id>`)
+   confirms or cancels that pairing request.
+2. **`LINK <code>`** claims the pairing request with that code. A sender may
+   send `PAIRING_MAX_FAILED_CLAIMS_PER_HOUR` codes that match no request in an
+   hour; after that every code gets "too many attempts" until the hour passes.
+3. **Anything else** passes on to ingestion when the sender is linked (has a
+   platform account), or the gate is off (`SIGNUP_GATE_ENABLED=false`). An
+   unlinked sender is sent the signup link, at most once per
+   `SIGNUP_REMINDER_INTERVAL_SECONDS`, and nothing they sent is kept.
+
+Steps 1 and 2 apply to linked and unlinked senders alike, and also while the
+gate is off, so a code or a tap never reaches chat routing, the conversation
+history or the logs.
+
+The gate only decides and queues: each reply is a `send_signup_reply` job,
+queued under an id made from the message's id, so a webhook delivered twice
+gets one reply.
+"""
+
+import logging
+import uuid
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+from enum import StrEnum
+
+from redis.exceptions import RedisError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.adapters.base import SenderMessage
+from app.config.auth import AuthSettings
+from app.ingestion.jobs import SEND_SIGNUP_REPLY_JOB, JobQueue, signup_reply_job_id
+from app.signup.codes import pairing_code_digest, read_link_message
+from app.signup.replies import SignupAnswer, SignupReply, SignupTap, read_signup_tap
+from app.signup.repository import (
+    AnswerOutcome,
+    ClaimOutcome,
+    cancel_on_instagram,
+    claim_pairing_request,
+    confirm_on_instagram,
+    is_linked,
+)
+from app.signup.state import SignupState
+
+logger = logging.getLogger(__name__)
+
+Clock = Callable[[], datetime]
+
+_REPLY_TO_CLAIM = {
+    ClaimOutcome.CLAIMED: SignupReply.CONFIRM_LINK,
+    ClaimOutcome.NOT_FOUND: SignupReply.CODE_NOT_WORKING,
+    ClaimOutcome.EXPIRED: SignupReply.CODE_NOT_WORKING,
+    ClaimOutcome.USED: SignupReply.CODE_USED,
+}
+_REPLY_TO_ANSWER = {
+    AnswerOutcome.CONFIRMED: SignupReply.CONFIRMED_ON_INSTAGRAM,
+    AnswerOutcome.CANCELLED: SignupReply.CANCELLED,
+    AnswerOutcome.NOT_OPEN: SignupReply.NOT_OPEN,
+}
+
+
+class GateDecision(StrEnum):
+    """What the gate did with a message."""
+
+    PASS = "pass"  # Ingestion handles it as before.
+    HANDLED = "handled"  # The gate answered it, or dropped it; ingestion never sees it.
+
+
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+class SignupGate:
+    """Decides, for each incoming message, whether it reaches ingestion."""
+
+    def __init__(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        state: SignupState,
+        job_queue: JobQueue,
+        settings: AuthSettings,
+        clock: Clock = _utc_now,
+    ) -> None:
+        """Create the gate.
+
+        Args:
+            session_factory: Opens the database sessions.
+            state: The reminder limit and wrong-code counts, in Redis.
+            job_queue: Where reply jobs are queued.
+            settings: Whether the gate is on, and its limits.
+            clock: Returns the current time in UTC; tests pass a fixed one.
+        """
+        self._session_factory = session_factory
+        self._state = state
+        self._job_queue = job_queue
+        self._settings = settings
+        self._clock = clock
+
+    async def admit(self, message: SenderMessage) -> GateDecision:
+        """Handle a signup message, or let the message through to ingestion.
+
+        Args:
+            message: The message, as the adapter read it.
+
+        Returns:
+            `PASS` when ingestion should handle the message; `HANDLED` when it
+            must not.
+
+        Raises:
+            sqlalchemy.exc.SQLAlchemyError: If the database cannot be reached.
+            redis.exceptions.RedisError: If Redis cannot be reached.
+        """
+        tap = read_signup_tap(message.quick_reply_payload)
+        if tap is not None:
+            await self._answer_tap(message, tap)
+            return GateDecision.HANDLED
+        code = None if message.text is None else self._read_code(message.text)
+        if code is not None:
+            await self._claim(message, code)
+            return GateDecision.HANDLED
+        if not self._settings.signup_gate_enabled:
+            return GateDecision.PASS
+        async with self._session_factory() as session:
+            if await is_linked(session, message.platform, message.sender_id):
+                return GateDecision.PASS
+        await self._invite(message)
+        return GateDecision.HANDLED
+
+    def _read_code(self, text: str) -> str | None:
+        return read_link_message(text, self._settings.pairing_code_length)
+
+    async def _answer_tap(self, message: SenderMessage, tap: SignupTap) -> None:
+        answer_request = (
+            confirm_on_instagram if tap.answer is SignupAnswer.YES else cancel_on_instagram
+        )
+        async with self._session_factory.begin() as session:
+            outcome = await answer_request(
+                session, tap.request_id, message.platform, message.sender_id, self._clock()
+            )
+        logger.info("signup_confirmation_answered", extra={"outcome": outcome.value})
+        await self._queue_reply(message, _REPLY_TO_ANSWER[outcome])
+
+    async def _claim(self, message: SenderMessage, code: str) -> None:
+        now = self._clock()
+        failed = await self._state.failed_claims(message.platform, message.sender_id, now)
+        if failed >= self._settings.pairing_max_failed_claims_per_hour:
+            logger.info("signup_code_refused", extra={"reason": "too_many_attempts"})
+            await self._queue_reply(message, SignupReply.TOO_MANY_ATTEMPTS)
+            return
+        async with self._session_factory.begin() as session:
+            claim = await claim_pairing_request(
+                session, pairing_code_digest(code), message.platform, message.sender_id, now
+            )
+        if claim.outcome is ClaimOutcome.NOT_FOUND:
+            await self._state.record_failed_claim(
+                message.platform, message.sender_id, message.message_id, now
+            )
+        logger.info("signup_code_claimed", extra={"outcome": claim.outcome.value})
+        await self._queue_reply(message, _REPLY_TO_CLAIM[claim.outcome], claim.request_id)
+
+    async def _invite(self, message: SenderMessage) -> None:
+        interval = timedelta(seconds=self._settings.signup_reminder_interval_seconds)
+        if not await self._state.take_reminder_slot(message.platform, message.sender_id, interval):
+            logger.info("signup_invitation_skipped", extra={"reason": "sent_recently"})
+            return
+        reply = SignupReply.INVITE_AFTER_SHARE if message.is_share else SignupReply.INVITE
+        try:
+            await self._queue_reply(message, reply)
+        except RedisError:
+            # Meta delivers the message again after an error; it must find the slot free.
+            await self._state.release_reminder_slot(message.platform, message.sender_id)
+            raise
+        logger.info("signup_invitation_queued", extra={"reply": reply.value})
+
+    async def _queue_reply(
+        self, message: SenderMessage, reply: SignupReply, request_id: uuid.UUID | None = None
+    ) -> None:
+        await self._job_queue.enqueue(
+            SEND_SIGNUP_REPLY_JOB,
+            signup_reply_job_id(message.platform, message.message_id),
+            {
+                "platform": message.platform,
+                "sender_id": message.sender_id,
+                "reply": reply.value,
+                "request_id": None if request_id is None else str(request_id),
+                "last_message_at": message.received_at.isoformat(),
+            },
+        )

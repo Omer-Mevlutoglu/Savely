@@ -377,12 +377,18 @@ All configuration comes from environment variables. Locally they live in `.env`,
 | `INSTAGRAM_REPLY_WINDOW_HOURS` | DM replies | How long after the user's last message the bot may reply: more than 0 and at most `24` (Instagram's limit) |
 | `SEND_API_TIMEOUT_SECONDS` | DM replies | Time limit of one Send API request |
 | `SEND_API_MAX_ATTEMPTS`, `SEND_API_RETRY_BASE_DELAY_SECONDS`, `SEND_API_RETRY_MAX_DELAY_SECONDS` | DM replies | Retries when Meta throttles a message or the connection never opens: total attempts, first wait, longest wait |
+| `SIGNUP_GATE_ENABLED` | API | Whether senders without a Savely account are stopped and sent the signup link. `false` in `.env.example` (see [Signup gate](#signup-gate)) |
+| `SIGNUP_BASE_URL` | API, chat worker | The public HTTPS address of the signup website, sent in the bot's replies |
+| `PAIRING_CODE_LENGTH` | API | Characters in a pairing code, 6 to 16; `8` in `.env.example` |
+| `PAIRING_CODE_TTL_SECONDS` | API, chat worker | How long a pairing code and its request last; `600` in `.env.example` |
+| `PAIRING_MAX_FAILED_CLAIMS_PER_HOUR` | API | Wrong codes one sender may send in an hour; `5` in `.env.example` |
+| `SIGNUP_REMINDER_INTERVAL_SECONDS` | API | The least time between two invitations to the same sender; `3600` in `.env.example` |
 | `TEST_DATABASE_ADMIN_URL` | Tests only | Postgres server for the database tests (see [Database tests](#database-tests)). Not read by the API |
 | `TEST_REDIS_URL` | Tests only | Redis server for the Redis tests (see [Redis tests](#redis-tests)). Not read by the API |
 | `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | Docker Compose | Credentials and database name for the `db` container |
 | `API_PORT`, `POSTGRES_PORT`, `REDIS_PORT` | Docker Compose | Ports published on `127.0.0.1` |
 
-The API settings are defined in [`app/config/`](../app/config/): `Settings` for the API (`base.py`) and `MessengerSettings` for DM replies (`messenger.py`), which is only read when the bot sends a DM, so `/health` and the migrations don't need the token. None of them has a default, so the API refuses to start when one is missing or invalid. The error names the variable but never prints its value, because a URL can contain a password. The two secrets are also hidden when the settings are printed. Under Docker Compose, `DATABASE_URL` and `REDIS_URL` are built in `docker-compose.yml` from the `POSTGRES_*` values, so the two in `.env` are only used by `make run`.
+The API settings are defined in [`app/config/`](../app/config/): `Settings` for the API (`base.py`), `AuthSettings` for the signup gate (`auth.py`) and `MessengerSettings` for DM replies (`messenger.py`), which is only read when the bot sends a DM, so `/health` and the migrations don't need the token. None of them has a default, so the API refuses to start when one is missing or invalid. The error names the variable but never prints its value, because a URL can contain a password. The two secrets are also hidden when the settings are printed. Under Docker Compose, `DATABASE_URL` and `REDIS_URL` are built in `docker-compose.yml` from the `POSTGRES_*` values, so the two in `.env` are only used by `make run`.
 
 ## DM replies
 
@@ -415,6 +421,34 @@ async with httpx.AsyncClient() as http_client:
 
   For other languages the caller supplies the wording; `has_built_in_wording(language)` tells it when it must. (The response agent no longer translates it: since record 0020 a chat answer uses no `ReplyWording` at all.) Supplied wording is validated when it is built: every field non-empty, and exactly the placeholders listed on `ReplyWording`, as bare names such as `{item}`. A format spec (`{item:.0}`), a conversion (`{item!r}`), an index or an attribute is refused, so a caller's value is always shown whole. Names, open categories, option labels, count labels and other values are shown exactly as passed in.
 - **Logs** hold the kind of message, the attempt, the HTTP status and Meta's error code, never the recipient, a message id, the text or the token.
+
+## Signup gate
+
+Every Instagram message goes through the signup gate ([`app/signup/gate.py`](../app/signup/gate.py), decision record [0021](decisions/0021-signup-and-instagram-linking.md)) before ingestion. This is ticket 1 of that record: the Instagram side. The website that verifies the email, opens pairing requests and finishes the link comes in ticket 2.
+
+| Message | What happens | Reply |
+|---|---|---|
+| A tap on "Yes, link" or "No" under the confirmation | Confirms or cancels that pairing request, if this sender claimed it and it is still open | "Now go back to the website…", "Cancelled…" or "no longer open" |
+| `LINK <code>` (any case; spaces and dashes ignored) | Claims the open request with that code | The confirmation with the masked email and two buttons, or "didn't work", "already used", "too many wrong codes" |
+| Anything else, from a sender with a `platform_account` | Passes on to ingestion, as before | — |
+| Anything else, from any sender, with `SIGNUP_GATE_ENABLED=false` | Passes on to ingestion, as before | — |
+| Anything else, from a sender without an account, with the gate on | Nothing is stored | The signup link, at most once per `SIGNUP_REMINDER_INTERVAL_SECONDS`; for a share, "send this post again after signup" |
+
+- **Codes and taps are always handled by the gate**, even with the gate off and from linked users, so they never reach chat routing, `conversation_msg` or the logs.
+- **Wrong codes.** A sender may send `PAIRING_MAX_FAILED_CLAIMS_PER_HOUR` codes that match no request in an hour. After that, every code gets "too many wrong codes" without being looked up, until the hour has passed. A repeated webhook counts once.
+- **Replies** are fixed English text ([`app/signup/replies.py`](../app/signup/replies.py)), sent by the chat worker's `send_signup_reply` job within Instagram's 24-hour window. One job per message id, so a webhook delivered twice gets one reply. Before the confirmation, the job looks up the sender's username (`GET <graph api>/<IGSID>?fields=username`, Meta's User Profile API) and keeps it on the request for the website; if that fails, the confirmation is still sent and the username stays empty.
+- **Redis** holds two keys per sender, `savely:signup:<platform>:<sender id>:reminder|failed_claims`. Both expire by themselves; "delete my data" deletes them for each of the user's accounts.
+- **Logs** (`signup_code_claimed`, `signup_code_refused`, `signup_confirmation_answered`, `signup_invitation_queued`, `signup_invitation_skipped`, `signup_reply_not_sent`, `signup_handle_lookup_failed`) hold outcomes only, never a code, a sender id, a username, an email or a message.
+
+**Trying it locally before ticket 2.** No page opens pairing requests yet, so add one by hand. With the gate on, send `LINK 7KQ2-M9XD` to the bot:
+
+```sql
+INSERT INTO pairing_request
+  (provider_user_id, browser_session_digest, code_digest, email_masked, expires_at)
+VALUES
+  ('manual-test', 'manual-test',
+   encode(sha256('7KQ2M9XD'), 'hex'), 'j***@g***.com', now() + interval '10 minutes');
+```
 
 ## Logging
 
@@ -850,7 +884,9 @@ The chat worker answers the texts users write to the bot (decision records [0015
 python -m app.agent.worker
 ```
 
-Under Compose, the `chat_worker` service runs the same command. Like the indexing worker it reads `.env` whole, and it shares the media volume, because "delete my data" from a DM also erases stored media. It reads `Settings`, `ModelSettings`, `PipelineSettings`, `RetrievalSettings`, `AgentSettings`, `MessengerSettings` and `ChatSettings`.
+Under Compose, the `chat_worker` service runs the same command. Like the indexing worker it reads `.env` whole, and it shares the media volume, because "delete my data" from a DM also erases stored media. It reads `Settings`, `ModelSettings`, `PipelineSettings`, `RetrievalSettings`, `AgentSettings`, `MessengerSettings`, `ChatSettings` and `AuthSettings`.
+
+It also runs the signup gate's `send_signup_reply` jobs, from the same queue (see [Signup gate](#signup-gate)).
 
 For each text ([`app/agent/chat.py`](../app/agent/chat.py)):
 
@@ -883,7 +919,7 @@ For each text ([`app/agent/chat.py`](../app/agent/chat.py)):
 
 Every step can be repeated without doubling anything. If a store stays down, the job runs again later and only stores, without running the agent or sending: it finds a `delivered` mark, or a `sending` mark next to the exchange's rows in Postgres. A `sending` mark without rows means it can't tell whether the answer arrived, so it stores nothing; that happens only when both stores failed after sending. The last try gives up (`chat_exchange_not_stored`).
 
-**"Delete my data"** goes through the one `UserDataEraser` that `build_toolbox` builds with every store outside Postgres: ingestion's Redis state and jobs, the pending deletion request, short-term memory and the media store. The profile fields and `conversation_msg` rows are deleted with the `user` row.
+**"Delete my data"** goes through the one `UserDataEraser` that `build_toolbox` builds with every store outside Postgres: ingestion's Redis state and jobs, the pending deletion request, short-term memory, the signup gate's keys and the media store. The profile fields and `conversation_msg` rows are deleted with the `user` row, and the pairing requests the user's accounts claimed are deleted with them.
 
 | Variable | Meaning |
 |---|---|
@@ -921,13 +957,22 @@ A user may name a collection right after sharing a post ("Food", "for my Movies 
 app/
   main.py             # FastAPI app factory and GET /health
   config/             # settings from environment variables, one module per group:
-                      # base (the API's Settings), models, messenger, pipeline, retrieval, agent, chat
+                      # base (the API's Settings), models, messenger, pipeline, retrieval, agent, chat, auth
   logging_config.py   # JSON logging setup
   adapters/
-    base.py           # CaptureEvent and ChatMessage: what every adapter outputs
-    instagram.py      # signature check, webhook parsing → CaptureEvent / ChatMessage
+    base.py           # CaptureEvent, ChatMessage and SenderMessage: what every adapter outputs
+    instagram.py      # signature check, webhook parsing → CaptureEvent / ChatMessage / SenderMessage
   api/
     webhooks.py       # GET and POST /webhooks/instagram
+  signup/             # the signup gate and the Instagram side of pairing (see "Signup gate")
+    gate.py           # every message's first stop: LINK codes, confirmation taps, invitations
+    codes.py          # pairing codes: generated, read from `LINK <code>`, stored as digests
+    repository.py     # linked senders; claim, confirm and cancel a pairing request
+    state.py          # per-sender Redis keys: reminder limit, wrong-code count
+    replies.py        # fixed English replies and the confirmation buttons' payloads
+    delivery.py       # the send_signup_reply job's work
+    profiles.py       # the sender's username, from Meta's User Profile API
+    erasure.py        # erases the gate's Redis keys for "delete my data"
   ingestion/
     service.py        # stores captures, routes texts, queues jobs
     repository.py     # users on first contact, saved items, collection hints
@@ -947,7 +992,7 @@ app/
     agent.py          # the response agent's tool-calling loop and answer checks
     tools.py          # search_items, near, get_item, update_item, set_status, set_profile, deletion tools
     chat.py           # answers one chat message: memory in, agent, send, memory out
-    worker.py         # the chat worker (arq) and the eraser of every store
+    worker.py         # the chat worker (arq): answers, signup replies, the eraser of every store
     send.py           # sends an answer; a delivered deletion question becomes confirmable
     prompts.py        # versioned wording for the text model
     deletion_requests.py # pending "delete my data" requests, with their deadline

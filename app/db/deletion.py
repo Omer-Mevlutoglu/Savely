@@ -9,9 +9,14 @@ the first one to finish and finds no user, so the counts are lowered only once.
 Ingestion locks the same row while it handles a message, so no message of the
 user is half-stored while the user is deleted.
 
+Pairing requests (decision record 0021) have no `user_id`, so the foreign keys
+don't reach them: the ones claimed by the user's platform accounts are deleted
+here, before the accounts go.
+
 What the user left outside Postgres (ingestion's job payloads and receipts in
-Redis, a pending deletion request, short-term memory, stored media files) is
-erased through `UserDataOutsidePostgres`, while the lock is held.
+Redis, a pending deletion request, short-term memory, the signup gate's
+counters, stored media files) is erased through `UserDataOutsidePostgres`,
+while the lock is held.
 
 `UserDataEraser` is the one place that erases a user everywhere: every store
 outside Postgres, in order, then the rows. The chat worker builds it with
@@ -25,13 +30,16 @@ from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from typing import Protocol
 
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, select, text, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.sql.dml import Delete
 
 from app.db.models import (
     CATEGORY_VOCABULARY_FIELD,
     SUBTYPE_VOCABULARY_FIELD,
     TAG_VOCABULARY_FIELD,
+    PairingRequest,
+    PlatformAccount,
     SavedItem,
     User,
 )
@@ -101,9 +109,10 @@ async def delete_user_data(
     """Delete a user and every database row that belongs to them.
 
     The user's saved items go with their raw wording, entity links and
-    enrichment runs, as do platform accounts, entity statuses and conversation
-    messages. Each vocabulary value loses one from its `item_count` for every
-    deleted item that used it. The shared tables keep their rows: entities,
+    enrichment runs, as do platform accounts, entity statuses, conversation
+    messages and the pairing requests their platform accounts claimed. Each
+    vocabulary value loses one from its `item_count` for every deleted item
+    that used it. The shared tables keep their rows: entities,
     streaming availability, vocabulary values and aliases.
 
     What the user left outside Postgres is erased first, through
@@ -143,8 +152,17 @@ async def delete_user_data(
             "tag_field": TAG_VOCABULARY_FIELD,
         },
     )
+    await session.execute(_delete_claimed_pairing_requests(user_id))
     await session.execute(delete(User).where(User.id == user_id))
     return len(saved_item_ids)
+
+
+def _delete_claimed_pairing_requests(user_id: uuid.UUID) -> Delete:
+    user_accounts = select(PlatformAccount.platform, PlatformAccount.platform_user_id).where(
+        PlatformAccount.user_id == user_id
+    )
+    claimant = tuple_(PairingRequest.claimed_platform, PairingRequest.claimed_platform_user_id)
+    return delete(PairingRequest).where(claimant.in_(user_accounts))
 
 
 class ErasureDeadlinePassedError(Exception):

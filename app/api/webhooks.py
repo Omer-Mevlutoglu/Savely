@@ -1,8 +1,10 @@
 """Webhook endpoints: Meta's verification handshake and the Instagram `messages` webhook.
 
-`POST /webhooks/instagram` does only quick work: it checks the signature, stores
-the share or routes the text, queues a job and answers. Meta delivers a webhook
-again when the answer is slow or not a 200, so the heavy work runs in the jobs.
+`POST /webhooks/instagram` does only quick work: it checks the signature, passes
+each message through the signup gate (`app/signup/gate.py`, decision record
+0021), stores the share or routes the text, queues a job and answers. Meta
+delivers a webhook again when the answer is slow or not a 200, so the heavy
+work runs in the jobs. A message the gate handles never reaches ingestion.
 
 | Answer | When |
 |---|---|
@@ -22,18 +24,24 @@ from fastapi.responses import PlainTextResponse
 from app.adapters import instagram
 from app.config.base import Settings
 from app.ingestion.service import IngestionService
+from app.signup.gate import GateDecision, SignupGate
 
 logger = logging.getLogger(__name__)
 
 _SUBSCRIBE_MODE = "subscribe"
 
 
-def create_instagram_webhook_router(settings: Settings, ingestion: IngestionService) -> APIRouter:
+def create_instagram_webhook_router(
+    settings: Settings, ingestion: IngestionService, gate: SignupGate | None = None
+) -> APIRouter:
     """Build the routes under `/webhooks/instagram`.
 
     Args:
         settings: Holds the Meta app secret and the webhook verify token.
         ingestion: Stores captures and queues jobs.
+        gate: Sees every message first and keeps signup messages, and those
+            of senders who have not signed up, from ingestion. `None` lets
+            every message through.
 
     Returns:
         A router with the `GET` handshake and the `POST` webhook.
@@ -99,6 +107,10 @@ def create_instagram_webhook_router(settings: Settings, ingestion: IngestionServ
             logger.warning("instagram_webhook_payload_rejected", extra={"reason": str(error)})
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "Invalid payload") from error
         for message in messages:
+            if gate is not None:
+                decision = await gate.admit(instagram.to_sender_message(message))
+                if decision is GateDecision.HANDLED:
+                    continue
             await _ingest(ingestion, message)
         return Response(status_code=status.HTTP_200_OK)
 

@@ -1,0 +1,69 @@
+"""Pairing codes: how they are made, shown, read back from a message and stored.
+
+A code is shown on the website as two halves with a dash ("7KQ2-M9XD") and sent
+to the bot as `LINK 7KQ2-M9XD`. Its alphabet leaves out characters that look
+alike (0 and O, 1, I and L), so a code read off one screen and typed on a phone
+comes out right. Reading it back ignores case, spaces and dashes.
+
+Only a digest of a code is stored. Codes are random, single-use and expire
+within minutes, so a plain SHA-256 is enough to keep a database copy from
+revealing a code that could still be used.
+"""
+
+import hashlib
+import re
+import secrets
+from typing import Final
+
+PAIRING_CODE_ALPHABET: Final = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"
+LINK_COMMAND: Final = "LINK"
+# "LINK", optionally followed by ":" or "-", then the code. Anything that can't
+# be a code is left alone, so "link the café I saved" stays an ordinary question.
+_LINK_MESSAGE = re.compile(
+    rf"^\s*{LINK_COMMAND}(?:\s*[:\-]\s*|\s+)(?P<code>[^\n]+?)\s*$", re.IGNORECASE
+)
+_IGNORED_IN_CODE = re.compile(r"[\s\-]")
+
+
+def generate_pairing_code(length: int) -> str:
+    """Return a new random pairing code, without separators.
+
+    Args:
+        length: How many characters it has.
+
+    Returns:
+        The code, in upper case.
+    """
+    return "".join(secrets.choice(PAIRING_CODE_ALPHABET) for _ in range(length))
+
+
+def read_link_message(text: str, length: int) -> str | None:
+    """Return the pairing code a message claims, if the message is a `LINK` command.
+
+    Args:
+        text: The message as the user typed it.
+        length: How many characters a code has.
+
+    Returns:
+        The code in upper case without separators; `None` when the message is
+        not `LINK` followed by something that can be a code of that length.
+    """
+    match = _LINK_MESSAGE.match(text)
+    if match is None:
+        return None
+    code = _IGNORED_IN_CODE.sub("", match.group("code")).upper()
+    if len(code) != length or any(character not in PAIRING_CODE_ALPHABET for character in code):
+        return None
+    return code
+
+
+def pairing_code_digest(code: str) -> str:
+    """Return the digest a code is stored and looked up by.
+
+    Args:
+        code: The code in upper case, without separators.
+
+    Returns:
+        The SHA-256 of the code, as hexadecimal text.
+    """
+    return hashlib.sha256(code.encode()).hexdigest()

@@ -8,11 +8,12 @@ from datetime import timedelta
 import pytest
 from arq.connections import ArqRedis
 from httpx import ASGITransport, AsyncClient
-from pydantic import PostgresDsn, RedisDsn, SecretStr
+from pydantic import HttpUrl, PostgresDsn, RedisDsn, SecretStr
 from sqlalchemy import URL
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
+from app.config.auth import AuthSettings
 from app.config.base import Settings
 from app.ingestion.jobs import create_arq_redis
 from app.ingestion.session_state import RedisIngestionState
@@ -37,6 +38,11 @@ TEST_META_APP_SECRET = "synthetic-app-secret-7c1e"
 TEST_META_WEBHOOK_VERIFY_TOKEN = "synthetic-verify-token-52ab"
 TEST_COLLECTION_HINT_WINDOW_SECONDS = 30
 TEST_INGESTION_STATE_TTL_SECONDS = 3600
+TEST_SIGNUP_BASE_URL = "https://signup.example.test/"
+TEST_PAIRING_CODE_LENGTH = 8
+TEST_PAIRING_CODE_TTL_SECONDS = 600
+TEST_PAIRING_MAX_FAILED_CLAIMS_PER_HOUR = 3
+TEST_SIGNUP_REMINDER_INTERVAL_SECONDS = 3600
 
 
 LOGGERS_CHANGED_BY_LOGGING_SETUP = (
@@ -75,9 +81,28 @@ def settings() -> Settings:
     )
 
 
+def make_auth_settings(*, signup_gate_enabled: bool) -> AuthSettings:
+    """Signup settings with the test values, never read from the environment."""
+    return AuthSettings(
+        _env_file=None,
+        signup_gate_enabled=signup_gate_enabled,
+        signup_base_url=HttpUrl(TEST_SIGNUP_BASE_URL),
+        pairing_code_length=TEST_PAIRING_CODE_LENGTH,
+        pairing_code_ttl_seconds=TEST_PAIRING_CODE_TTL_SECONDS,
+        pairing_max_failed_claims_per_hour=TEST_PAIRING_MAX_FAILED_CLAIMS_PER_HOUR,
+        signup_reminder_interval_seconds=TEST_SIGNUP_REMINDER_INTERVAL_SECONDS,
+    )
+
+
 @pytest.fixture
-async def client(settings: Settings) -> AsyncIterator[AsyncClient]:
-    transport = ASGITransport(app=create_app(settings))
+def auth_settings() -> AuthSettings:
+    """Signup settings with the gate off, as in `.env.example`."""
+    return make_auth_settings(signup_gate_enabled=False)
+
+
+@pytest.fixture
+async def client(settings: Settings, auth_settings: AuthSettings) -> AsyncIterator[AsyncClient]:
+    transport = ASGITransport(app=create_app(settings, auth_settings))
     async with AsyncClient(transport=transport, base_url="http://testserver") as http_client:
         yield http_client
 

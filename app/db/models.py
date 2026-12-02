@@ -96,6 +96,21 @@ class AliasStatus(StrEnum):
     REJECTED = "rejected"
 
 
+class PairingStatus(StrEnum):
+    """Where a request to pair an Instagram account with an email is (decision record 0021).
+
+    The website opens a request with a code. The first sender who sends the code
+    to the bot claims it. Once both sides confirm, it is linked. Either side can
+    cancel it, and an unused request expires.
+    """
+
+    OPEN = "open"
+    CLAIMED = "claimed"
+    LINKED = "linked"
+    CANCELLED = "cancelled"
+    EXPIRED = "expired"
+
+
 def _one_of(column_name: str, values: type[StrEnum]) -> str:
     quoted_values = ", ".join(f"'{value}'" for value in values)
     return f"{column_name} IN ({quoted_values})"
@@ -364,6 +379,49 @@ class ConversationMessage(Base):
     role: Mapped[str] = mapped_column(Text)
     content: Mapped[str] = mapped_column(Text)
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class PairingRequest(Base):
+    """A request to pair one Instagram account with one verified email (decision record 0021).
+
+    It belongs to no Savely user until it is linked, so it has no `user_id`: the
+    website opens it for the auth provider's account, and a sender claims it by
+    sending its code to the bot. Only digests of the code and of the browser
+    session are kept, and only the masked email. "Delete my data" deletes the
+    requests claimed by the user's platform accounts.
+    """
+
+    __tablename__ = "pairing_request"
+    __table_args__ = (
+        CheckConstraint(_one_of("status", PairingStatus), name="status_is_known"),
+        # A claim names both the platform and the sender, or neither.
+        CheckConstraint(
+            "(claimed_platform IS NULL) = (claimed_platform_user_id IS NULL)",
+            name="claim_is_whole",
+        ),
+        UniqueConstraint("code_digest"),
+        Index(
+            "ix_pairing_request_claimed_platform_claimed_platform_user_id",
+            "claimed_platform",
+            "claimed_platform_user_id",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=_GENERATED_UUID
+    )
+    provider_user_id: Mapped[str] = mapped_column(Text)
+    browser_session_digest: Mapped[str] = mapped_column(Text)
+    code_digest: Mapped[str] = mapped_column(Text)
+    email_masked: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(Text, server_default=PairingStatus.OPEN)
+    claimed_platform: Mapped[str | None] = mapped_column(Text)
+    claimed_platform_user_id: Mapped[str | None] = mapped_column(Text)
+    claimed_handle: Mapped[str | None] = mapped_column(Text)
+    instagram_confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    web_confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class Vocabulary(Base):

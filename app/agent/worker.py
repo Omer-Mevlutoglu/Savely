@@ -15,9 +15,13 @@ up to `CHAT_MAX_TRIES` runs; the last one sends the error message instead.
 `CHAT_RUN_DEADLINE_SECONDS` bounds the preparation of each try, and arq's own
 `CHAT_JOB_TIMEOUT_SECONDS` is only a backstop.
 
+It also runs the signup gate's `send_signup_reply` jobs (decision record 0021),
+which send a fixed reply to a sender who may have no Savely account yet. They
+read `AuthSettings` too.
+
 **"Delete my data"** goes through one `UserDataEraser`, built here with every
 store outside Postgres: ingestion's Redis state and jobs, the pending deletion
-request, short-term memory and the media store.
+request, short-term memory, the signup gate's counters and the media store.
 
 The job's arguments are ids, and its result is the outcome's name, so neither
 holds a message or any other content.
@@ -27,7 +31,7 @@ import asyncio
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from functools import partial
 from pathlib import Path
 from typing import Any, Final
@@ -37,8 +41,10 @@ from arq import Retry
 from arq.connections import ArqRedis, RedisSettings
 from arq.typing import StartupShutdown
 from arq.worker import Worker, func
+from pydantic import TypeAdapter
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
+from app.adapters.base import Platform
 from app.agent.agent import ResponseAgent
 from app.agent.chat import ChatPayloads, ChatResponder, RetryLaterError
 from app.agent.deletion_requests import RedisDeletionRequests
@@ -49,6 +55,7 @@ from app.agent.search.prompts import RETRIEVAL_PROMPTS
 from app.agent.search.retrieval import HybridRetriever
 from app.agent.tools import Toolbox
 from app.config.agent import get_agent_settings
+from app.config.auth import get_auth_settings
 from app.config.base import Settings, get_settings
 from app.config.chat import ChatSettings, get_chat_settings
 from app.config.messenger import get_messenger_settings
@@ -58,7 +65,12 @@ from app.config.retrieval import get_retrieval_settings
 from app.db.deletion import UserDataEraser
 from app.db.session import create_engine, create_session_factory
 from app.ingestion.erasure import IngestionDataEraser
-from app.ingestion.jobs import ANSWER_CHAT_MESSAGE_JOB, CHAT_QUEUE, ArqJobQueue
+from app.ingestion.jobs import (
+    ANSWER_CHAT_MESSAGE_JOB,
+    CHAT_QUEUE,
+    SEND_SIGNUP_REPLY_JOB,
+    ArqJobQueue,
+)
 from app.ingestion.prompts import ROUTING_PROMPTS
 from app.ingestion.session_state import RedisIngestionState
 from app.ingestion.text_routing import TextRouter
@@ -71,10 +83,17 @@ from app.pipeline.media.storage import LocalMediaStore
 from app.pipeline.prompts import PIPELINE_PROMPTS
 from app.pipeline.vocabulary.corrections import ItemCorrection
 from app.pipeline.vocabulary.normalize import Normalizer, VocabularyRules
+from app.signup.delivery import SignupReplySender
+from app.signup.erasure import SignupDataEraser
+from app.signup.profiles import InstagramProfiles
+from app.signup.replies import SignupReplies, SignupReply
+from app.signup.state import SignupState
 from app.types.registry import CONTENT_TYPES
 
 # Where the worker keeps what its jobs share, in arq's context.
 _RESOURCES: Final = "chat_resources"
+_SIGNUP_SENDER: Final = "signup_reply_sender"
+_PLATFORMS: Final = TypeAdapter[Platform](Platform)
 # arq's context key for the number of the current run of a job, from 1.
 _JOB_TRY: Final = "job_try"
 # arq's context key for its own Redis client, which also holds ingestion's state.
@@ -130,6 +149,42 @@ async def answer_chat_message(ctx: JobContext, *, user_id: str, message_receipt_
     return outcome.value
 
 
+async def send_signup_reply(
+    ctx: JobContext,
+    *,
+    platform: str,
+    sender_id: str,
+    reply: str,
+    request_id: str | None,
+    last_message_at: str,
+) -> str:
+    """Send one of the signup gate's replies; the arq job queued by the gate.
+
+    Args:
+        ctx: arq's job context.
+        platform: The sender's platform.
+        sender_id: The sender's platform id.
+        reply: The reply's name, a `SignupReply` value.
+        request_id: The claimed pairing request, as text, for the confirmation.
+        last_message_at: When the sender sent the message, in ISO 8601.
+
+    Returns:
+        The outcome's name, e.g. `sent`.
+
+    Raises:
+        ValueError: If an argument is not one the gate queues.
+    """
+    sender: SignupReplySender = ctx[_SIGNUP_SENDER]
+    outcome = await sender.send(
+        _PLATFORMS.validate_python(platform),
+        sender_id,
+        SignupReply(reply),
+        None if request_id is None else uuid.UUID(request_id),
+        datetime.fromisoformat(last_message_at),
+    )
+    return outcome.value
+
+
 def build_toolbox(
     sessions: async_sessionmaker[AsyncSession],
     redis: ArqRedis,
@@ -176,6 +231,7 @@ def build_toolbox(
             ),
             deletion_requests,
             session_memory(redis, chat_settings),
+            SignupDataEraser(sessions, SignupState(redis)),
             LocalMediaStore(Path(pipeline_settings.media_storage_dir)),
         ],
     )
@@ -219,7 +275,7 @@ def session_memory(redis: ArqRedis, chat_settings: ChatSettings) -> SessionMemor
 
 
 async def start_worker(ctx: JobContext) -> None:
-    """Build the responder and everything it needs, once per worker.
+    """Build the responder, the signup reply sender and what they need, once per worker.
 
     Args:
         ctx: arq's worker context. Its Redis client also holds ingestion's
@@ -248,7 +304,19 @@ async def start_worker(ctx: JobContext) -> None:
         chat_settings=chat_settings,
     )
     # Instagram is the only platform with a messenger so far (ARCHITECTURE §3.1).
-    sender = AnswerSender(InstagramMessenger(messenger_http, get_messenger_settings()))
+    messenger_settings = get_messenger_settings()
+    messenger = InstagramMessenger(messenger_http, messenger_settings)
+    sender = AnswerSender(messenger)
+    auth_settings = get_auth_settings()
+    ctx[_SIGNUP_SENDER] = SignupReplySender(
+        sessions,
+        SignupReplies(
+            str(auth_settings.signup_base_url),
+            timedelta(seconds=auth_settings.pairing_code_ttl_seconds),
+        ),
+        messenger,
+        InstagramProfiles(messenger_http, messenger_settings),
+    )
     ingestion_state = RedisIngestionState(
         redis, timedelta(seconds=settings.ingestion_state_ttl_seconds)
     )
@@ -308,7 +376,7 @@ def build_worker(
     redis_pool: ArqRedis | None = None,
     burst: bool = False,
 ) -> Worker:
-    """Create the arq worker for chat jobs.
+    """Create the arq worker for chat jobs and the signup gate's replies.
 
     It reads only `CHAT_QUEUE`, so it never takes an indexing job.
 
@@ -327,6 +395,11 @@ def build_worker(
             func(
                 answer_chat_message,
                 name=ANSWER_CHAT_MESSAGE_JOB,
+                max_tries=chat_settings.chat_max_tries,
+            ),
+            func(
+                send_signup_reply,
+                name=SEND_SIGNUP_REPLY_JOB,
                 max_tries=chat_settings.chat_max_tries,
             ),
         ],

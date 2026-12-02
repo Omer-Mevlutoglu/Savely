@@ -52,8 +52,8 @@ Without the Instagram confirmation, the third case would attach the attacker's e
   - **Existing users pass unchanged** (grandfathered). Every Instagram account that already has a row keeps its saves and access, and adding an email is optional.
   - **A new sender is unlinked** until they finish signup.
   - **A user who deleted their data** has no row left, so they sign up again.
-- **An unlinked sender:** the webhook stores no message body, caption, media link, receipt or payload. It creates no user, item, chat job or indexing job. It keeps only short-lived Redis state to deduplicate by message id and rate-limit reminders, and queues one job to send the fixed reply. For a shared post the reply adds "send it again after signup", and for a collection save "save it again after signup".
-- **`LINK <code>`** is recognized before any other routing, from linked and unlinked senders alike. It never reaches chat routing, ingestion state, `conversation_msg` or the logs.
+- **An unlinked sender:** the webhook stores no message body, caption, media link, receipt or payload. It creates no user, item, chat job or indexing job. It keeps only short-lived Redis state to rate-limit reminders and count wrong codes, and queues one job to send the fixed reply, under an id made from the message id, so a repeated webhook is answered once. For a shared post, including a save into a collaborative collection (the adapter can't tell them apart), the reply says "send this post again after signup".
+- **`LINK <code>`** and taps on the Instagram confirmation are recognized before any other routing, from linked and unlinked senders alike, and also while the gate is off. They never reach chat routing, ingestion state, `conversation_msg` or the logs.
 - **`SIGNUP_GATE_ENABLED`** switches the gate on and is off by default. Turning it off pauses onboarding and changes nothing for linked accounts.
 
 ### 4. Auth provider: Stytch
@@ -79,14 +79,14 @@ All provider calls live in `app/auth/`, behind an `AuthProvider` interface with 
 
 **No email column.** The email stays at Stytch. A pairing request keeps only the masked form for the Instagram confirmation (`j***@g***.com`). The same email always gives the same Stytch user, so "email already linked" is caught by the `provider_user_id` uniqueness.
 
-**New table `pairing_request`:**
+**New table `pairing_request`** (created in ticket 1, migration `0004`):
 - `id`
 - `provider_user_id`
 - `browser_session_digest`
 - `code_digest`: unique
 - `email_masked`
 - `status`: `open`, `claimed`, `linked`, `cancelled` or `expired`
-- `claimed_platform_user_id`
+- `claimed_platform` and `claimed_platform_user_id`: set together or not at all, so a claim from TikTok or X later can't be confused with one from Instagram
 - `claimed_handle`
 - `instagram_confirmed_at`
 - `web_confirmed_at`
@@ -130,19 +130,18 @@ All of these are settings in a new `AuthSettings` (`app/config/auth.py`), with t
 
 ### 8. Bot replies
 
-- **Fixed English text for v1**, in `app/agent/replies/templates.py` next to the save-flow wording, with no model call. Other languages can be added later with per-language templates, like the save confirmations.
-- **Messages:**
-  - the invitation;
-  - the reminder;
-  - "send it again after signup" (shared post);
-  - "save it again after signup" (collection save);
+- **Fixed English text for v1**, in `app/signup/replies.py` next to the gate, with no model call. Other languages can be added later with per-language templates, like the save confirmations.
+- **Messages** (ticket 1):
+  - the invitation, which is also the reminder;
+  - "send this post again after signup" (a shared post or a collection save);
   - the Instagram confirmation;
-  - code not found or expired;
+  - code not found or expired (one message, so it reveals nothing about which codes exist);
   - code already used;
   - too many attempts;
-  - already linked;
-  - linked;
-  - cancelled.
+  - confirmed on Instagram, now finish on the website;
+  - cancelled;
+  - the request is no longer open.
+- **Messages** (ticket 2): already linked; linked.
 - **Sending:** through the existing `InstagramMessenger`, within the existing reply-window checks. Sending happens in a worker job, never in the webhook.
 
 ### 9. Handles
@@ -152,8 +151,8 @@ After a claim, a worker job looks up the sender's username through Meta's offici
 ### 10. "Delete my data"
 
 `UserDataEraser` also:
-- deletes the `web_identity` row and the user's pairing requests;
-- deletes the reminder and attempt counters in Redis;
+- deletes the `web_identity` row (ticket 2) and the pairing requests claimed by the user's accounts (ticket 1);
+- deletes the reminder and attempt counters in Redis (ticket 1);
 - revokes the user's Stytch sessions;
 - deletes the Stytch user.
 
@@ -172,13 +171,14 @@ Each ticket gets its own branch from the latest `upstream/main`, its own worktre
    - the fixed replies;
    - `LINK <code>` claims, with limits;
    - the handle lookup;
-   - the Instagram confirmation.
+   - the Instagram confirmation;
+   - the `pairing_request` table, which the claims need.
 2. **Web email signup:**
    - `app/auth/` with Stytch and its fake;
    - the pages, sessions and CSRF;
    - pairing codes;
    - the website confirmation and the link transaction;
-   - the migration for the two tables.
+   - the migration for `web_identity`.
 3. **Recovery and deletion:**
    - the recovery messages;
    - expiry cleanup;

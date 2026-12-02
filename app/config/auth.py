@@ -1,0 +1,68 @@
+"""Settings of signup and account linking (decision record 0021)."""
+
+from functools import lru_cache
+from typing import Annotated, Final
+
+from pydantic import Field, HttpUrl, UrlConstraints
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# A pairing code shorter than this is too easy to guess within its lifetime, even
+# with the per-sender limit; a longer one is tedious to type on a phone.
+MIN_PAIRING_CODE_LENGTH: Final = 6
+MAX_PAIRING_CODE_LENGTH: Final = 16
+
+
+class AuthSettings(BaseSettings):
+    """Configuration of the signup gate and of pairing an Instagram account with an email.
+
+    Read by the API (the gate in the webhook) and by the chat worker (the signup
+    replies). Like the other settings groups, values come from environment
+    variables with `.env` as a fallback, no field has a default, and a
+    validation error names the field but never repeats its value.
+
+    Attributes:
+        signup_gate_enabled: Whether senders without a Savely account are stopped
+            at the webhook and sent the signup link (`SIGNUP_GATE_ENABLED`). Off,
+            every sender is ingested as before; `LINK` codes and taps on the
+            Instagram confirmation are still handled, so they never reach chat.
+        signup_base_url: The public address of the signup website, sent in the
+            invitation (`SIGNUP_BASE_URL`). The same for every sender: it
+            carries no token.
+        pairing_code_length: How many characters a pairing code has, without
+            the dash shown in the middle (`PAIRING_CODE_LENGTH`).
+        pairing_code_ttl_seconds: How long a pairing code, and its request, can
+            be used after it was created (`PAIRING_CODE_TTL_SECONDS`).
+        pairing_max_failed_claims_per_hour: How many wrong codes one sender may
+            send within an hour before every further code is refused unread
+            (`PAIRING_MAX_FAILED_CLAIMS_PER_HOUR`).
+        signup_reminder_interval_seconds: The least time between two signup
+            invitations to the same sender (`SIGNUP_REMINDER_INTERVAL_SECONDS`).
+            Messages in between get no reply.
+    """
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        extra="ignore",
+        hide_input_in_errors=True,
+    )
+
+    signup_gate_enabled: bool
+    # Users open it in their browser, so plain HTTP is refused.
+    signup_base_url: Annotated[HttpUrl, UrlConstraints(allowed_schemes=["https"])]
+    pairing_code_length: int = Field(ge=MIN_PAIRING_CODE_LENGTH, le=MAX_PAIRING_CODE_LENGTH)
+    pairing_code_ttl_seconds: int = Field(gt=0)
+    pairing_max_failed_claims_per_hour: int = Field(ge=1)
+    signup_reminder_interval_seconds: int = Field(gt=0)
+
+
+@lru_cache
+def get_auth_settings() -> AuthSettings:
+    """Return the process-wide signup settings, read once from the environment.
+
+    Returns:
+        The cached `AuthSettings` instance.
+
+    Raises:
+        pydantic.ValidationError: If a required variable is missing or invalid.
+    """
+    return AuthSettings()

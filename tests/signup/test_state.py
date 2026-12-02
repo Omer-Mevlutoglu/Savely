@@ -1,0 +1,96 @@
+"""The signup gate's Redis state: the reminder limit and the wrong-code count."""
+
+import uuid
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from arq.connections import ArqRedis
+
+from app.signup.state import FAILED_CLAIMS_WINDOW, SignupState
+
+PLATFORM = "instagram"
+NOW = datetime(2026, 12, 2, 12, 0, tzinfo=UTC)
+INTERVAL = timedelta(hours=1)
+
+
+@pytest.fixture
+def state(ingestion_redis: ArqRedis) -> SignupState:
+    return SignupState(ingestion_redis)
+
+
+@pytest.fixture
+def sender_id() -> str:
+    return f"synthetic-sender-{uuid.uuid4()}"
+
+
+async def signup_keys(redis: ArqRedis, sender_id: str) -> list[bytes]:
+    return [key async for key in redis.scan_iter(match=f"savely:signup:*{sender_id}*")]
+
+
+async def test_only_the_first_invitation_within_the_interval_gets_a_slot(
+    state: SignupState, sender_id: str
+) -> None:
+    assert await state.take_reminder_slot(PLATFORM, sender_id, INTERVAL)
+    assert not await state.take_reminder_slot(PLATFORM, sender_id, INTERVAL)
+
+
+async def test_the_reminder_slot_expires_after_the_interval(
+    state: SignupState, ingestion_redis: ArqRedis, sender_id: str
+) -> None:
+    await state.take_reminder_slot(PLATFORM, sender_id, INTERVAL)
+
+    (key,) = await signup_keys(ingestion_redis, sender_id)
+    assert 0 < await ingestion_redis.ttl(key) <= INTERVAL.total_seconds()
+
+
+async def test_a_released_slot_can_be_taken_again(state: SignupState, sender_id: str) -> None:
+    await state.take_reminder_slot(PLATFORM, sender_id, INTERVAL)
+    await state.release_reminder_slot(PLATFORM, sender_id)
+
+    assert await state.take_reminder_slot(PLATFORM, sender_id, INTERVAL)
+
+
+async def test_senders_have_separate_slots(state: SignupState, sender_id: str) -> None:
+    await state.take_reminder_slot(PLATFORM, sender_id, INTERVAL)
+
+    assert await state.take_reminder_slot(PLATFORM, f"{sender_id}-other", INTERVAL)
+
+
+async def test_a_repeated_delivery_of_a_wrong_code_counts_once(
+    state: SignupState, sender_id: str
+) -> None:
+    await state.record_failed_claim(PLATFORM, sender_id, "mid-1", NOW)
+    await state.record_failed_claim(PLATFORM, sender_id, "mid-1", NOW)
+    await state.record_failed_claim(PLATFORM, sender_id, "mid-2", NOW)
+
+    assert await state.failed_claims(PLATFORM, sender_id, NOW) == 2
+
+
+async def test_wrong_codes_older_than_the_window_no_longer_count(
+    state: SignupState, sender_id: str
+) -> None:
+    await state.record_failed_claim(PLATFORM, sender_id, "mid-old", NOW - FAILED_CLAIMS_WINDOW)
+    await state.record_failed_claim(PLATFORM, sender_id, "mid-new", NOW - timedelta(minutes=1))
+
+    assert await state.failed_claims(PLATFORM, sender_id, NOW) == 1
+
+
+async def test_the_wrong_code_count_expires_by_itself(
+    state: SignupState, ingestion_redis: ArqRedis, sender_id: str
+) -> None:
+    await state.record_failed_claim(PLATFORM, sender_id, "mid-1", NOW)
+
+    (key,) = await signup_keys(ingestion_redis, sender_id)
+    assert 0 < await ingestion_redis.ttl(key) <= FAILED_CLAIMS_WINDOW.total_seconds()
+
+
+async def test_erasing_a_sender_removes_every_signup_key(
+    state: SignupState, ingestion_redis: ArqRedis, sender_id: str
+) -> None:
+    await state.take_reminder_slot(PLATFORM, sender_id, INTERVAL)
+    await state.record_failed_claim(PLATFORM, sender_id, "mid-1", NOW)
+    assert len(await signup_keys(ingestion_redis, sender_id)) == 2
+
+    await state.erase_sender(PLATFORM, sender_id)
+
+    assert await signup_keys(ingestion_redis, sender_id) == []

@@ -96,7 +96,8 @@ class CaptureEvent(BaseModel):
 ### 3.2 Ingestion API
 - `GET /webhooks/instagram`: Meta's verification handshake (`hub.mode`, `hub.verify_token`, `hub.challenge`).
 - `POST /webhooks/instagram`: verify the `X-Hub-Signature-256` HMAC, check for duplicates by message id, map to a `CaptureEvent` or a chat message, **enqueue, and return 200 immediately**. Meta retries slow webhooks.
-- The first message from an account creates its `USER` and `PLATFORM_ACCOUNT`.
+- **The signup gate** (`app/signup/gate.py`, decision record 0021) reads every message first, after the signature check and before anything is stored. A tap on the Instagram confirmation's buttons (`savely:signup:yes|no:<request id>`) and a `LINK <code>` message are handled by the gate, from linked and unlinked senders alike, and never reach chat routing, `CONVERSATION_MSG` or the logs. Any other message passes when the sender has a `PLATFORM_ACCOUNT` (every account from before the gate keeps working) or when `SIGNUP_GATE_ENABLED` is off. Otherwise the sender is sent the signup link at most once per `SIGNUP_REMINDER_INTERVAL_SECONDS` and nothing they sent is stored: no user, item, payload or receipt. The gate keeps only two short-lived Redis keys per sender (the reminder limit and the wrong-code count, `PAIRING_MAX_FAILED_CLAIMS_PER_HOUR`) and queues a `send_signup_reply` job on the chat queue, under an id made from the message's id. The chat worker sends the fixed English reply; for a claimed code it first looks up the sender's username through Meta's User Profile API and keeps it on the `PAIRING_REQUEST`.
+- With the gate off, the first message from an account creates its `USER` and `PLATFORM_ACCOUNT`, as before. With it on, only linking an account will create them (ticket 2 of record 0021).
 - The webhook stores the `SAVED_ITEM` as `pending` and queues a job on Redis (`arq`): `index_saved_item` for a new item, `answer_chat_message` for a text, each on its own queue so a worker only takes the jobs it can run. Jobs carry only ids; the caption, text or media link they work on is kept with the user's ingestion state in Redis, which "delete my data" erases. Each job has an id made from the item or the text's receipt, so a webhook that is delivered twice is queued once. If the database or the queue fails, the webhook is answered with an error and Meta delivers it again (decision record 0009).
 - Each text gets a receipt by message id, kept before its job is queued, so a repeated delivery is handled the same way and queued once. Every text gets an `answer_chat_message` job. A text sent within `COLLECTION_HINT_WINDOW_SECONDS` after the user's last share before it, whose item has no collection yet, is bound to that share's item (a tap on one of the bot's buttons never is), including a repeated share of a post that is already saved, also when a later share was delivered first; its route is left `undecided`. Any other text is `chat`. The webhook calls no model.
 - The chat worker settles an `undecided` route once, before the response agent runs: one yes/no question to the decision model (`ROUTING_PROMPTS`), compared with `COLLECTION_HINT_MIN_PROBABILITY`. Under the user's row lock it writes the decision to the receipt and, for a hint, the item's collection; every later try, every overlapping try and every repeated delivery follows the receipt, and sets the collection again first in case the write that decided it rolled back. The indexer reads the collection and marks its save confirmation as started under the same lock, so the worker knows whether the confirmation still says the collection or it must send its own (decision record 0018).
@@ -341,6 +342,7 @@ erDiagram
   USER ||--o{ CONVERSATION_MSG : has
   ENTITY ||--o{ ENTITY_AVAILABILITY : "streaming per country"
   VOCABULARY ||--o{ VOCABULARY_ALIAS : "wordings"
+  PLATFORM_ACCOUNT |o--o{ PAIRING_REQUEST : "claims (by platform and id)"
 
   USER { uuid id  text display_name  text home_area  text country  text language  timestamptz created_at }
   PLATFORM_ACCOUNT { uuid id  uuid user_id  text platform  text platform_user_id  text username }
@@ -365,6 +367,11 @@ erDiagram
   CONVERSATION_MSG { uuid id  uuid user_id  text role  text content  timestamptz at }
   VOCABULARY { uuid id  text field  text value  vector embedding  int item_count  timestamptz created_at }
   VOCABULARY_ALIAS { uuid id  uuid vocabulary_id  text alias  text status  float probability  int correction_count  timestamptz created_at }
+  PAIRING_REQUEST {
+    uuid id  text provider_user_id  text browser_session_digest  text code_digest  text email_masked  text status
+    text claimed_platform  text claimed_platform_user_id  text claimed_handle
+    timestamptz instagram_confirmed_at  timestamptz web_confirmed_at  timestamptz expires_at  timestamptz created_at
+  }
 ```
 
 - **`ENTITY`** is the real-world thing: a restaurant, a movie, a book. It's shared across all users, one record per `(source, external_id)`, e.g. `(google_places, ChIJ…)` or `(tmdb, 27205)`. Types without a resolver (study, recipe…) have no entity, and their info lives in `SAVED_ITEM.fields`.
@@ -381,7 +388,8 @@ erDiagram
 - **`ENRICHMENT_RUN`** has one row per step of an item (`fetch`, `classify`, `transcribe`, `extract`, `normalize`, `embed`, `confirm`), with `status` `done`, `failed` or `skipped`; the `confirm` step is first written as `started`, together with whether the item's collection is in it, right before the confirmation is sent, and its final output says whether the sent confirmation quoted the item's reel (`quote`, §3.3); an item that fails for good with a collection gets a `confirm` step that only confirms the collection (`after_failure`, record 0018). A failed step keeps an `error` with no content in it. The normalize step's `output` records, per path, the vocabulary field, the outcome (`exact_value`, `exact_alias`, `matched`, `new`, `private` or `undecided`), the value and alias it went through, and the match probability.
 - **`VOCABULARY`** holds one canonical value per `field` (category, tag, cuisine, genre, subject, exam…) in English lower case, with an `embedding` for matching new wordings; `(field, value)` is unique. It's shared by all users, grows from real saves, and holds only wording that passed the privacy gate (§3.4).
 - **`VOCABULARY_ALIAS`** holds other wordings of a value, in any language, each with a `status`: `candidate` (one decision-model match), `verified` (confirmed, used for exact hits) or `rejected` (a wrong match, never used again). `probability` is the best match confidence seen, and `correction_count` counts user corrections against it. Which items matched through an alias is recorded in their `ENRICHMENT_RUN` normalize step, not here.
-- **"Delete my data"** goes through one eraser (`app/db/deletion.UserDataEraser`): first every store outside Postgres (ingestion's Redis state and queued jobs, a pending deletion request, short-term memory, stored media files), then the rows. If a store outside Postgres fails, Postgres is unchanged and the erasure can be repeated. Any new store of user data joins this eraser, which the chat worker builds (`app.agent.worker.build_toolbox`). The profile fields and `CONVERSATION_MSG` rows go with the `USER` row. It removes the user's items with their `raw_values` and enrichment runs, and lowers each value's `item_count`. The vocabulary keeps only gated, generic wording with no link to any user. A value no item uses any more can be cleaned up.
+- **`PAIRING_REQUEST`** pairs one Instagram account with one verified email (decision record 0021). The website opens it with a one-time code; the first sender to send `LINK <code>` claims it (`claimed_platform`, `claimed_platform_user_id`, `claimed_handle`); both sides confirm before the link. `status` is `open`, `claimed`, `linked`, `cancelled` or `expired`. It has no `user_id`, because it belongs to no user until it is linked. Only digests of the code (unique) and of the browser session are kept, and only the masked email. Every change locks the row first, so repeated or simultaneous claims and taps see each other's result.
+- **"Delete my data"** goes through one eraser (`app/db/deletion.UserDataEraser`): first every store outside Postgres (ingestion's Redis state and queued jobs, a pending deletion request, short-term memory, the signup gate's counters for each of the user's accounts, stored media files), then the rows, including the `PAIRING_REQUEST`s the user's accounts claimed. If a store outside Postgres fails, Postgres is unchanged and the erasure can be repeated. Any new store of user data joins this eraser, which the chat worker builds (`app.agent.worker.build_toolbox`). The profile fields and `CONVERSATION_MSG` rows go with the `USER` row. It removes the user's items with their `raw_values` and enrichment runs, and lowers each value's `item_count`. The vocabulary keeps only gated, generic wording with no link to any user. A value no item uses any more can be cleaned up.
 - Opening hours and ratings go out of date, so refresh `ENTITY.data` regularly (e.g. every 30 days), and also when the user asks for `open_now`. Streaming availability is refreshed per country (`ENTITY_AVAILABILITY`).
 - **Dedupe keys on `SAVED_ITEM`** (decision record 0007). A user's item is stored once per `(user_id, platform, platform_post_id)` and once per `(user_id, source_message_id)`, whichever of the two ids it has. `platform_post_id` and `post_url` may be empty: a reel saved into a collaborative collection has neither. Every item has at least a post id, a message id or a post link, and a missing value is never stored as empty text. The message-id key tells **messages apart, not reels**: the same reel saved through two messages (saved twice, or saved and also shared by DM) becomes two items, because nothing in the payloads links them.
 - Column-level choices (which columns may be empty, defaults, what is deleted with a user, index types) are in decision record 0007. The `MEMORY` table is created in Phase 2.
@@ -414,13 +422,23 @@ Savely/
       retrieval.py          # RetrievalSettings
       agent.py              # AgentSettings
       chat.py               # ChatSettings: the chat worker and short-term memory
+      auth.py               # AuthSettings: the signup gate and pairing codes (record 0021)
     logging_config.py       # structured (JSON) logging setup
     adapters/
-      base.py               # CaptureEvent and ChatMessage
+      base.py               # CaptureEvent, ChatMessage, and SenderMessage for the signup gate
       instagram.py          # signature check, webhook parsing → CaptureEvent / ChatMessage
     api/
       webhooks.py           # Meta's handshake and the Instagram `messages` webhook
       imports.py
+    signup/                 # the signup gate and the Instagram side of pairing (record 0021)
+      gate.py               # every message's first stop: LINK codes, confirmation taps, invitations
+      codes.py              # pairing codes: generated, read from `LINK <code>`, stored as digests
+      repository.py         # linked senders; claim, confirm and cancel a pairing request
+      state.py              # per-sender Redis keys: reminder limit, wrong-code count
+      replies.py            # the fixed English replies and the confirmation buttons' payloads
+      delivery.py           # the `send_signup_reply` job's work, in the chat worker
+      profiles.py           # the sender's username, from Meta's User Profile API
+      erasure.py            # erases the gate's Redis keys for "delete my data"
     ingestion/
       service.py            # stores captures, binds texts to the share before them, queues jobs
       text_routing.py       # the chat worker's decision: collection name or chat (record 0018)
@@ -489,7 +507,7 @@ Savely/
       deletion_requests.py  # pending "delete my data" requests (Redis), with their deadline
       send.py               # sends an answer; a delivered deletion question becomes confirmable
       chat.py               # answers one chat message: memory in, agent, send, memory out
-      worker.py             # the chat worker (arq, chat queue) and the eraser of every store
+      worker.py             # the chat worker (arq, chat queue): answers, signup replies, the eraser of every store
       deep_look.py          # parallel subagents + write-back
       search/
         retrieval.py        # hybrid SQL + vector search, fallback ladder, time budget

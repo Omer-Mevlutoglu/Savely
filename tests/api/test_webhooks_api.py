@@ -16,6 +16,7 @@ from httpx import ASGITransport, AsyncClient
 
 from app.adapters.base import CaptureEvent, ChatMessage
 from app.api.webhooks import create_instagram_webhook_router
+from app.config.auth import AuthSettings
 from app.config.base import Settings
 from app.ingestion.service import IngestionOutcome
 from app.main import create_app
@@ -322,9 +323,9 @@ async def test_app_refuses_an_unsigned_webhook_before_touching_postgres_or_redis
 
 
 async def test_app_shuts_down_cleanly_when_it_never_reached_postgres_or_redis(
-    settings: Settings,
+    settings: Settings, auth_settings: AuthSettings
 ) -> None:
-    app = create_app(settings)
+    app = create_app(settings, auth_settings)
 
     async with app.router.lifespan_context(app):
         pass

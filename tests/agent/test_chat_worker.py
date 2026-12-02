@@ -38,7 +38,12 @@ from app.agent.worker import ChatWorkerResources, answer_chat_message, build_wor
 from app.config.base import Settings
 from app.config.chat import ChatSettings
 from app.db.deletion import UserDataEraser
-from app.ingestion.jobs import ANSWER_CHAT_MESSAGE_JOB, CHAT_QUEUE, chat_job_id
+from app.ingestion.jobs import (
+    ANSWER_CHAT_MESSAGE_JOB,
+    CHAT_QUEUE,
+    SEND_SIGNUP_REPLY_JOB,
+    chat_job_id,
+)
 from app.memory.session import ReplyState, Session
 from app.models.errors import ModelRequestError, ModelUnavailableError
 from tests.agent.agent_support import (
@@ -1043,9 +1048,11 @@ async def test_a_retry_waits_longer_with_each_try(job_try: int) -> None:
     assert raised.value.defer_score == RETRY_DELAY_SECONDS * job_try * 1000
 
 
-def test_the_worker_reads_only_the_chat_queue(settings: Settings) -> None:
+def test_the_worker_reads_only_the_chat_queue_and_runs_chat_and_signup_jobs(
+    settings: Settings,
+) -> None:
     worker = build_worker(settings, chat_settings(chat_concurrency=7))
 
     assert worker.queue_name == CHAT_QUEUE
-    assert list(worker.functions) == [ANSWER_CHAT_MESSAGE_JOB]
+    assert list(worker.functions) == [ANSWER_CHAT_MESSAGE_JOB, SEND_SIGNUP_REPLY_JOB]
     assert worker.max_jobs == 7
