@@ -13,6 +13,7 @@ from sqlalchemy import URL
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
+from app.auth.fakes import FakeAuthProvider
 from app.config.auth import AuthSettings
 from app.config.base import Settings
 from app.ingestion.jobs import create_arq_redis
@@ -43,6 +44,15 @@ TEST_PAIRING_CODE_LENGTH = 8
 TEST_PAIRING_CODE_TTL_SECONDS = 600
 TEST_PAIRING_MAX_FAILED_CLAIMS_PER_HOUR = 3
 TEST_SIGNUP_REMINDER_INTERVAL_SECONDS = 3600
+TEST_PAIRING_MAX_CODES_PER_HOUR = 3
+TEST_WEB_SESSION_MINUTES = 30
+TEST_SIGNUP_STATUS_REFRESH_SECONDS = 5
+TEST_INSTAGRAM_BOT_USERNAME = "savely.test.bot"
+TEST_AUTH_PROVIDER_API_URL = "https://auth-provider.example.test"
+TEST_AUTH_PROVIDER_PROJECT_ID = "project-test-synthetic"
+TEST_AUTH_PROVIDER_SECRET = "synthetic-auth-provider-secret-3f9d"
+TEST_AUTH_PROVIDER_TIMEOUT_SECONDS = 5.0
+TEST_EMAIL_CODE_MINUTES = 10
 
 
 LOGGERS_CHANGED_BY_LOGGING_SETUP = (
@@ -91,6 +101,10 @@ def make_auth_settings(*, signup_gate_enabled: bool) -> AuthSettings:
         pairing_code_ttl_seconds=TEST_PAIRING_CODE_TTL_SECONDS,
         pairing_max_failed_claims_per_hour=TEST_PAIRING_MAX_FAILED_CLAIMS_PER_HOUR,
         signup_reminder_interval_seconds=TEST_SIGNUP_REMINDER_INTERVAL_SECONDS,
+        pairing_max_codes_per_hour=TEST_PAIRING_MAX_CODES_PER_HOUR,
+        web_session_minutes=TEST_WEB_SESSION_MINUTES,
+        signup_status_refresh_seconds=TEST_SIGNUP_STATUS_REFRESH_SECONDS,
+        instagram_bot_username=TEST_INSTAGRAM_BOT_USERNAME,
     )
 
 
@@ -101,8 +115,16 @@ def auth_settings() -> AuthSettings:
 
 
 @pytest.fixture
-async def client(settings: Settings, auth_settings: AuthSettings) -> AsyncIterator[AsyncClient]:
-    transport = ASGITransport(app=create_app(settings, auth_settings))
+def auth_provider() -> FakeAuthProvider:
+    """An in-memory auth provider; the app never calls Stytch in tests."""
+    return FakeAuthProvider()
+
+
+@pytest.fixture
+async def client(
+    settings: Settings, auth_settings: AuthSettings, auth_provider: FakeAuthProvider
+) -> AsyncIterator[AsyncClient]:
+    transport = ASGITransport(app=create_app(settings, auth_settings, auth_provider))
     async with AsyncClient(transport=transport, base_url="http://testserver") as http_client:
         yield http_client
 

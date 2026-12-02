@@ -187,6 +187,19 @@ Each ticket gets its own branch from the latest `upstream/main`, its own worktre
 
 Every ticket updates `docs/ARCHITECTURE.md`, `docs/development.md` and `.env.example` for what it adds. Pushing each branch and opening each pull request needs Omer's approval.
 
+## Implementation notes
+
+Decisions taken while building the tickets, within the design above.
+
+**Ticket 2 (web email signup).** Omer approved Jinja2 as the template library on 2 Dec 2026.
+- A pairing request is tied to the browser by a digest of Stytch's **session id**, not of the session token: the id never changes for a session, and it is only trusted after the token was verified.
+- The email code's lifetime (`EMAIL_CODE_MINUTES`, Stytch allows 1 to 10) and the website's session length (`WEB_SESSION_MINUTES`) are settings. Checking a session never extends it.
+- Between the two sign-in steps, the browser keeps only Stytch's id of the email (`email_id`) in a cookie; no email is stored or logged by Savely.
+- Forms are read with the standard library (`urllib.parse`), so no form-parsing dependency was added.
+- Pages that wait for Instagram reload themselves (`SIGNUP_STATUS_REFRESH_SECONDS`); the website has no JavaScript.
+- "Use a different email" revokes the Stytch session. A finished link does not, so reloading the page still shows the result until the session ends.
+- When the website's confirmation makes the link, the bot's "Your account is linked" uses the time of the "Yes, link" tap as the sender's last message, for Instagram's 24-hour window.
+
 ## Alternatives considered
 
 - **A signup link that carries a token for the sender.**

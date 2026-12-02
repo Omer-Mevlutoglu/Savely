@@ -7,7 +7,8 @@ comes out right. Reading it back ignores case, spaces and dashes.
 
 Only a digest of a code is stored. Codes are random, single-use and expire
 within minutes, so a plain SHA-256 is enough to keep a database copy from
-revealing a code that could still be used.
+revealing a code that could still be used. The browser session that asked for
+a code is stored the same way, by a digest of the provider's session id.
 """
 
 import hashlib
@@ -67,3 +68,28 @@ def pairing_code_digest(code: str) -> str:
         The SHA-256 of the code, as hexadecimal text.
     """
     return hashlib.sha256(code.encode()).hexdigest()
+
+
+def browser_session_digest(session_id: str) -> str:
+    """Return the digest that ties a pairing request to the browser that asked for it.
+
+    Args:
+        session_id: The auth provider's id of the browser's verified session.
+
+    Returns:
+        The SHA-256 of the id, as hexadecimal text.
+    """
+    return hashlib.sha256(session_id.encode()).hexdigest()
+
+
+def format_pairing_code(code: str) -> str:
+    """Return a code as the website shows it, split in two halves by a dash.
+
+    Args:
+        code: The code, without separators.
+
+    Returns:
+        E.g. `7KQ2-M9XD` for `7KQ2M9XD`.
+    """
+    half = len(code) // 2
+    return f"{code[:half]}-{code[half:]}"

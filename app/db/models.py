@@ -5,11 +5,12 @@ describe the same tables for queries, and `tests/db/test_migrations.py` fails wh
 the two drift apart.
 
 Deleting a `user` row deletes everything that belongs to that user: platform
-accounts, saved items (with their raw wording, entity links and enrichment
-runs), entity statuses and conversation messages. Four tables are shared by all
-users, have no reference to a user and stay: `entity`, `entity_availability`,
-`vocabulary` and `vocabulary_alias`. Use `app.db.deletion.delete_user_data` for
-"delete my data": it also lowers the vocabulary's item counts.
+accounts, the web identity, saved items (with their raw wording, entity links
+and enrichment runs), entity statuses and conversation messages. Four tables
+are shared by all users, have no reference to a user and stay: `entity`,
+`entity_availability`, `vocabulary` and `vocabulary_alias`. Use
+`app.db.deletion.delete_user_data` for "delete my data": it also lowers the
+vocabulary's item counts.
 """
 
 import uuid
@@ -379,6 +380,29 @@ class ConversationMessage(Base):
     role: Mapped[str] = mapped_column(Text)
     content: Mapped[str] = mapped_column(Text)
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class WebIdentity(Base):
+    """The auth provider's account that a user signed up with (decision record 0021).
+
+    One per user, and one user per provider account, so an email links to one
+    Savely user only. The email itself stays with the provider: Savely keeps
+    only the provider's id for the account. Deleted with its user.
+    """
+
+    __tablename__ = "web_identity"
+    __table_args__ = (
+        UniqueConstraint("user_id"),
+        UniqueConstraint("provider", "provider_user_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=_GENERATED_UUID
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("user.id", ondelete=_DELETE_WITH_PARENT))
+    provider: Mapped[str] = mapped_column(Text)
+    provider_user_id: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class PairingRequest(Base):

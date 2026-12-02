@@ -13,6 +13,7 @@ from app.db.models import PairingRequest, PairingStatus
 from app.signup.codes import pairing_code_digest
 from app.signup.repository import (
     AnswerOutcome,
+    Claim,
     ClaimOutcome,
     cancel_on_instagram,
     claim_pairing_request,
@@ -25,9 +26,13 @@ from tests.signup.support import (
     MASKED_EMAIL,
     NOW,
     PLATFORM,
+    PROVIDER,
     add_linked_account,
     add_pairing_request,
+    add_web_identity,
     new_code,
+    new_provider_user_id,
+    new_sender,
 )
 
 SENDER_ID = "1000000000000101"
@@ -115,9 +120,9 @@ async def test_yes_confirms_the_senders_claim_once(db_session: AsyncSession) -> 
         db_session, new_code(), status=PairingStatus.CLAIMED, claimed_by=SENDER_ID
     )
 
-    first = await confirm_on_instagram(db_session, request.id, PLATFORM, SENDER_ID, NOW)
+    first = await confirm_on_instagram(db_session, request.id, PLATFORM, SENDER_ID, NOW, PROVIDER)
     second = await confirm_on_instagram(
-        db_session, request.id, PLATFORM, SENDER_ID, NOW + timedelta(minutes=1)
+        db_session, request.id, PLATFORM, SENDER_ID, NOW + timedelta(minutes=1), PROVIDER
     )
 
     assert (first, second) == (AnswerOutcome.CONFIRMED, AnswerOutcome.CONFIRMED)
@@ -130,7 +135,9 @@ async def test_yes_from_another_sender_changes_nothing(db_session: AsyncSession)
         db_session, new_code(), status=PairingStatus.CLAIMED, claimed_by=SENDER_ID
     )
 
-    outcome = await confirm_on_instagram(db_session, request.id, PLATFORM, OTHER_SENDER_ID, NOW)
+    outcome = await confirm_on_instagram(
+        db_session, request.id, PLATFORM, OTHER_SENDER_ID, NOW, PROVIDER
+    )
 
     assert outcome is AnswerOutcome.NOT_OPEN
     assert request.instagram_confirmed_at is None
@@ -143,7 +150,9 @@ async def test_yes_after_expiry_is_refused_and_expires_the_request(
         db_session, new_code(), status=PairingStatus.CLAIMED, claimed_by=SENDER_ID
     )
 
-    outcome = await confirm_on_instagram(db_session, request.id, PLATFORM, SENDER_ID, AFTER_EXPIRY)
+    outcome = await confirm_on_instagram(
+        db_session, request.id, PLATFORM, SENDER_ID, AFTER_EXPIRY, PROVIDER
+    )
 
     assert outcome is AnswerOutcome.NOT_OPEN
     assert request.status == PairingStatus.EXPIRED
@@ -151,7 +160,9 @@ async def test_yes_after_expiry_is_refused_and_expires_the_request(
 
 
 async def test_yes_for_an_unknown_request_is_refused(db_session: AsyncSession) -> None:
-    outcome = await confirm_on_instagram(db_session, uuid.uuid4(), PLATFORM, SENDER_ID, NOW)
+    outcome = await confirm_on_instagram(
+        db_session, uuid.uuid4(), PLATFORM, SENDER_ID, NOW, PROVIDER
+    )
 
     assert outcome is AnswerOutcome.NOT_OPEN
 
@@ -176,7 +187,7 @@ async def test_yes_after_no_is_refused(db_session: AsyncSession) -> None:
     )
     await cancel_on_instagram(db_session, request.id, PLATFORM, SENDER_ID, NOW)
 
-    outcome = await confirm_on_instagram(db_session, request.id, PLATFORM, SENDER_ID, NOW)
+    outcome = await confirm_on_instagram(db_session, request.id, PLATFORM, SENDER_ID, NOW, PROVIDER)
 
     assert outcome is AnswerOutcome.NOT_OPEN
     assert request.instagram_confirmed_at is None
@@ -247,3 +258,56 @@ async def test_two_senders_claiming_one_code_at_once_leave_exactly_one_claim(
         await engine.dispose()
 
     assert sorted(outcomes) == sorted([ClaimOutcome.CLAIMED, ClaimOutcome.USED])
+
+
+async def test_a_sender_whose_account_has_an_email_claims_nothing(
+    db_session: AsyncSession,
+) -> None:
+    sender_id = new_sender()
+    user_id = await add_linked_account(db_session, sender_id)
+    await add_web_identity(db_session, user_id, new_provider_user_id())
+    code = new_code()
+    request = await add_pairing_request(db_session, code)
+
+    claim = await claim_pairing_request(
+        db_session, pairing_code_digest(code), PLATFORM, sender_id, NOW
+    )
+
+    assert claim == Claim(ClaimOutcome.ALREADY_LINKED)
+    assert request.status == PairingStatus.OPEN
+
+
+async def test_a_grandfathered_sender_without_an_email_can_claim(db_session: AsyncSession) -> None:
+    sender_id = new_sender()
+    await add_linked_account(db_session, sender_id)
+    code = new_code()
+    request = await add_pairing_request(db_session, code)
+
+    claim = await claim_pairing_request(
+        db_session, pairing_code_digest(code), PLATFORM, sender_id, NOW
+    )
+
+    assert claim == Claim(ClaimOutcome.CLAIMED, request.id)
+
+
+async def test_yes_after_the_websites_confirmation_links(db_session: AsyncSession) -> None:
+    sender_id = new_sender()
+    request = await add_pairing_request(
+        db_session,
+        new_code(),
+        status=PairingStatus.CLAIMED,
+        claimed_by=sender_id,
+        handle="synthetic.handle",
+        web_confirmed_at=NOW,
+    )
+
+    first = await confirm_on_instagram(db_session, request.id, PLATFORM, sender_id, NOW, PROVIDER)
+    again = await confirm_on_instagram(db_session, request.id, PLATFORM, sender_id, NOW, PROVIDER)
+    stranger = await confirm_on_instagram(
+        db_session, request.id, PLATFORM, new_sender(), NOW, PROVIDER
+    )
+
+    assert (first, again) == (AnswerOutcome.LINKED, AnswerOutcome.LINKED)
+    assert stranger is AnswerOutcome.NOT_OPEN
+    assert request.status == PairingStatus.LINKED
+    assert await is_linked(db_session, PLATFORM, sender_id)

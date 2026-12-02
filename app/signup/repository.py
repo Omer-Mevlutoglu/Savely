@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.base import Platform
 from app.db.models import PairingRequest, PairingStatus, PlatformAccount
+from app.signup.linking import LinkOutcome, account_has_email, link_when_confirmed
 
 
 class ClaimOutcome(StrEnum):
@@ -28,12 +29,15 @@ class ClaimOutcome(StrEnum):
     NOT_FOUND = "not_found"
     EXPIRED = "expired"
     USED = "used"
+    ALREADY_LINKED = "already_linked"
 
 
 class AnswerOutcome(StrEnum):
     """What a tap on the Instagram confirmation's buttons did."""
 
-    CONFIRMED = "confirmed"
+    CONFIRMED = "confirmed"  # Waiting for the website's confirmation.
+    LINKED = "linked"
+    ALREADY_LINKED = "already_linked"
     CANCELLED = "cancelled"
     NOT_OPEN = "not_open"
 
@@ -76,7 +80,9 @@ async def claim_pairing_request(
     """Let a sender claim the request whose code they sent.
 
     The first sender to send an open code claims it. The same sender sending it
-    again gets the same claim back, so a repeated delivery changes nothing.
+    again gets the same claim back, so a repeated delivery changes nothing. A
+    sender whose account already has an email claims nothing, whatever the
+    code, so the answer reveals nothing about which codes exist.
 
     Args:
         session: The session to work in.
@@ -86,10 +92,13 @@ async def claim_pairing_request(
         now: The current time.
 
     Returns:
-        `CLAIMED` with the request's id; `NOT_FOUND` when no request has the
+        `CLAIMED` with the request's id; `ALREADY_LINKED` when the sender's
+        account already has an email; `NOT_FOUND` when no request has the
         code; `EXPIRED` when its time is up; `USED` when another sender
         claimed it, or it was linked or cancelled.
     """
+    if await account_has_email(session, platform, sender_id):
+        return Claim(ClaimOutcome.ALREADY_LINKED)
     request = await _lock_request(session, PairingRequest.code_digest == code_digest)
     if request is None:
         return Claim(ClaimOutcome.NOT_FOUND)
@@ -106,10 +115,22 @@ async def claim_pairing_request(
     return Claim(ClaimOutcome.USED)
 
 
+_ANSWER_TO_LINK = {
+    LinkOutcome.WAITING: AnswerOutcome.CONFIRMED,
+    LinkOutcome.LINKED: AnswerOutcome.LINKED,
+    LinkOutcome.ALREADY_LINKED: AnswerOutcome.ALREADY_LINKED,
+}
+
+
 async def confirm_on_instagram(
-    session: AsyncSession, request_id: uuid.UUID, platform: Platform, sender_id: str, now: datetime
+    session: AsyncSession,
+    request_id: uuid.UUID,
+    platform: Platform,
+    sender_id: str,
+    now: datetime,
+    provider: str,
 ) -> AnswerOutcome:
-    """Record that the sender tapped "Yes, link" under the masked email.
+    """Record that the sender tapped "Yes, link" under the masked email, and link if it can.
 
     Args:
         session: The session to work in.
@@ -117,18 +138,25 @@ async def confirm_on_instagram(
         platform: The sender's platform.
         sender_id: The sender's platform id.
         now: The current time.
+        provider: The auth provider's name, for the web identity.
 
     Returns:
-        `CONFIRMED`, also when it was confirmed before; `NOT_OPEN` when the
-        request is not claimed by this sender, has expired, or was cancelled
-        or linked.
+        `CONFIRMED`, also when it was confirmed before, while the website has
+        not confirmed; `LINKED` when the website had confirmed, or it was
+        linked before; `ALREADY_LINKED` when the email or the account was
+        linked through another request; `NOT_OPEN` when the request is not
+        claimed by this sender, has expired, or was cancelled.
     """
-    request = await _lock_claimed_request(session, request_id, platform, sender_id, now)
-    if request is None:
+    request = await _lock_request(session, PairingRequest.id == request_id)
+    if request is None or not _is_claimed_by(request, platform, sender_id):
+        return AnswerOutcome.NOT_OPEN
+    if request.status == PairingStatus.LINKED:
+        return AnswerOutcome.LINKED
+    if not _is_still_claimed(request, now):
         return AnswerOutcome.NOT_OPEN
     if request.instagram_confirmed_at is None:
         request.instagram_confirmed_at = now
-    return AnswerOutcome.CONFIRMED
+    return _ANSWER_TO_LINK[await link_when_confirmed(session, request, provider)]
 
 
 async def cancel_on_instagram(
@@ -220,12 +248,16 @@ async def _lock_claimed_request(
     request = await _lock_request(session, PairingRequest.id == request_id)
     if request is None or not _is_claimed_by(request, platform, sender_id):
         return None
+    return request if _is_still_claimed(request, now) else None
+
+
+def _is_still_claimed(request: PairingRequest, now: datetime) -> bool:
     if request.status != PairingStatus.CLAIMED:
-        return None
+        return False
     if _is_expired(request, now):
         _expire(request)
-        return None
-    return request
+        return False
+    return True
 
 
 def _is_claimed_by(request: PairingRequest, platform: Platform, sender_id: str) -> bool:

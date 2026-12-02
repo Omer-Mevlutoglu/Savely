@@ -38,6 +38,8 @@ class SignupReply(StrEnum):
     CONFIRMED_ON_INSTAGRAM = "confirmed_on_instagram"
     CANCELLED = "cancelled"
     NOT_OPEN = "not_open"
+    LINKED = "linked"
+    ALREADY_LINKED = "already_linked"
 
 
 class SignupAnswer(StrEnum):
@@ -168,6 +170,14 @@ class SignupReplies:
             SignupReply.CANCELLED: "Cancelled. Nothing was linked.",
             SignupReply.NOT_OPEN: (
                 f"This link request is no longer open. Get a new code here:\n{url}"
+            ),
+            SignupReply.LINKED: (
+                "Your account is linked. Share a post with me to save it, or ask me "
+                "about the posts you saved."
+            ),
+            SignupReply.ALREADY_LINKED: (
+                "This Instagram account or that email is already linked to Savely. "
+                "Nothing was changed."
             ),
         }
         return texts[reply]

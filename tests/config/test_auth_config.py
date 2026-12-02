@@ -14,6 +14,10 @@ AUTH_ENVIRONMENT = {
     "PAIRING_CODE_TTL_SECONDS": "600",
     "PAIRING_MAX_FAILED_CLAIMS_PER_HOUR": "5",
     "SIGNUP_REMINDER_INTERVAL_SECONDS": "3600",
+    "PAIRING_MAX_CODES_PER_HOUR": "5",
+    "WEB_SESSION_MINUTES": "30",
+    "SIGNUP_STATUS_REFRESH_SECONDS": "5",
+    "INSTAGRAM_BOT_USERNAME": "savely.test_bot",
 }
 
 
@@ -39,6 +43,10 @@ def test_auth_settings_are_read_from_environment_variables(
     assert settings.pairing_code_ttl_seconds == 600
     assert settings.pairing_max_failed_claims_per_hour == 5
     assert settings.signup_reminder_interval_seconds == 3600
+    assert settings.pairing_max_codes_per_hour == 5
+    assert settings.web_session_minutes == 30
+    assert settings.signup_status_refresh_seconds == 5
+    assert settings.instagram_bot_username == "savely.test_bot"
 
 
 @pytest.mark.parametrize("missing_variable", sorted(AUTH_ENVIRONMENT))
@@ -64,6 +72,15 @@ def test_missing_auth_variable_fails_at_load(
         ("PAIRING_MAX_FAILED_CLAIMS_PER_HOUR", "0"),
         ("SIGNUP_REMINDER_INTERVAL_SECONDS", "0"),
         ("SIGNUP_GATE_ENABLED", "sometimes"),
+        ("PAIRING_MAX_CODES_PER_HOUR", "0"),
+        # Outside the auth provider's limits for a session.
+        ("WEB_SESSION_MINUTES", "4"),
+        ("WEB_SESSION_MINUTES", "527041"),
+        ("SIGNUP_STATUS_REFRESH_SECONDS", "0"),
+        # It goes into a link, so it must look like an Instagram username.
+        ("INSTAGRAM_BOT_USERNAME", "@savely"),
+        ("INSTAGRAM_BOT_USERNAME", "savely/../x"),
+        ("INSTAGRAM_BOT_USERNAME", ""),
     ],
 )
 def test_unusable_auth_setting_is_rejected(

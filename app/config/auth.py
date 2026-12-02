@@ -3,20 +3,31 @@
 from functools import lru_cache
 from typing import Annotated, Final
 
-from pydantic import Field, HttpUrl, UrlConstraints
+from pydantic import Field, HttpUrl, StringConstraints, UrlConstraints
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # A pairing code shorter than this is too easy to guess within its lifetime, even
 # with the per-sender limit; a longer one is tedious to type on a phone.
 MIN_PAIRING_CODE_LENGTH: Final = 6
 MAX_PAIRING_CODE_LENGTH: Final = 16
+# Stytch's limits for `session_duration_minutes`: 5 minutes to 366 days.
+MIN_WEB_SESSION_MINUTES: Final = 5
+MAX_WEB_SESSION_MINUTES: Final = 527040
+# A signup form holds a few short fields; a larger body is refused unread.
+MAX_SIGNUP_FORM_BYTES: Final = 4096
+# The website's "Open Instagram chat" link: this, then the bot's username.
+INSTAGRAM_CHAT_LINK_BASE: Final = "https://ig.me/m/"
+# Instagram usernames: letters, digits, periods and underscores, at most 30.
+InstagramUsername = Annotated[
+    str, StringConstraints(strip_whitespace=True, pattern=r"^[A-Za-z0-9._]{1,30}$")
+]
 
 
 class AuthSettings(BaseSettings):
     """Configuration of the signup gate and of pairing an Instagram account with an email.
 
-    Read by the API (the gate in the webhook) and by the chat worker (the signup
-    replies). Like the other settings groups, values come from environment
+    Read by the API (the gate in the webhook and the signup website) and by the
+    chat worker (the signup replies). Like the other settings groups, values come from environment
     variables with `.env` as a fallback, no field has a default, and a
     validation error names the field but never repeats its value.
 
@@ -38,6 +49,15 @@ class AuthSettings(BaseSettings):
         signup_reminder_interval_seconds: The least time between two signup
             invitations to the same sender (`SIGNUP_REMINDER_INTERVAL_SECONDS`).
             Messages in between get no reply.
+        pairing_max_codes_per_hour: How many pairing codes one verified email
+            may get within an hour (`PAIRING_MAX_CODES_PER_HOUR`).
+        web_session_minutes: How long the website's sign-in lasts after the
+            email code is accepted (`WEB_SESSION_MINUTES`), within the auth
+            provider's limits of 5 minutes to 366 days.
+        signup_status_refresh_seconds: How often a waiting page of the website
+            reloads itself to show the latest state (`SIGNUP_STATUS_REFRESH_SECONDS`).
+        instagram_bot_username: The bot's Instagram username, without "@", for
+            the website's "Open Instagram chat" link (`INSTAGRAM_BOT_USERNAME`).
     """
 
     model_config = SettingsConfigDict(
@@ -53,6 +73,10 @@ class AuthSettings(BaseSettings):
     pairing_code_ttl_seconds: int = Field(gt=0)
     pairing_max_failed_claims_per_hour: int = Field(ge=1)
     signup_reminder_interval_seconds: int = Field(gt=0)
+    pairing_max_codes_per_hour: int = Field(ge=1)
+    web_session_minutes: int = Field(ge=MIN_WEB_SESSION_MINUTES, le=MAX_WEB_SESSION_MINUTES)
+    signup_status_refresh_seconds: int = Field(gt=0)
+    instagram_bot_username: InstagramUsername
 
 
 @lru_cache

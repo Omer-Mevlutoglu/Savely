@@ -1,4 +1,4 @@
-"""What the signup gate keeps in Redis about a sender: the reminder limit and wrong codes.
+"""What signup keeps in Redis: the reminder limit, wrong codes and codes handed out.
 
 A sender here may have no Savely account, so the keys are named after the
 platform and the sender's platform id, `savely:signup:<platform>:<sender id>:<name>`:
@@ -8,8 +8,12 @@ platform and the sender's platform id, `savely:signup:<platform>:<sender id>:<na
 - `failed_claims` (sorted set): the message ids of the sender's wrong codes,
   scored by when they arrived.
 
-Nothing else is kept: no message text, no code. Both keys expire by themselves,
-and "delete my data" deletes them for each of the user's platform accounts.
+The website's verified emails are counted the same way, under the auth
+provider's account id, `savely:signup:web:<provider user id>:codes` (sorted
+set): the ids of the pairing requests opened in the last hour.
+
+Nothing else is kept: no message text, no code, no email. Every key expires by
+itself, and "delete my data" deletes them for each of the user's accounts.
 """
 
 from datetime import datetime, timedelta
@@ -23,8 +27,12 @@ _KEY_PREFIX: Final = "savely:signup"
 _REMINDER: Final = "reminder"
 _FAILED_CLAIMS: Final = "failed_claims"
 _ALL_KEY_NAMES: Final = (_REMINDER, _FAILED_CLAIMS)
+_WEB: Final = "web"
+_CODES: Final = "codes"
 # Wrong codes are counted over the last hour (`PAIRING_MAX_FAILED_CLAIMS_PER_HOUR`).
 FAILED_CLAIMS_WINDOW: Final = timedelta(seconds=SECONDS_PER_HOUR)
+# So are codes handed out (`PAIRING_MAX_CODES_PER_HOUR`).
+CODES_WINDOW: Final = timedelta(seconds=SECONDS_PER_HOUR)
 
 
 def _key(platform: str, sender_id: str, name: str) -> str:
@@ -127,3 +135,42 @@ class SignupState:
             redis.exceptions.RedisError: If Redis cannot be reached.
         """
         await self._redis.delete(*(_key(platform, sender_id, name) for name in _ALL_KEY_NAMES))
+
+    async def take_code_slot(
+        self, provider_user_id: str, code_id: str, now: datetime, limit: int
+    ) -> bool:
+        """Count one pairing code for a verified email, if it is within the hourly limit.
+
+        A refused attempt counts too, so asking again and again does not help.
+
+        Args:
+            provider_user_id: The auth provider's id of the email's account.
+            code_id: A new random id for this attempt.
+            now: The current time.
+            limit: How many codes are allowed within an hour.
+
+        Returns:
+            Whether a code may be handed out.
+
+        Raises:
+            redis.exceptions.RedisError: If Redis cannot be reached.
+        """
+        key = _key(_WEB, provider_user_id, _CODES)
+        async with self._redis.pipeline(transaction=True) as pipeline:
+            pipeline.zremrangebyscore(key, "-inf", (now - CODES_WINDOW).timestamp())
+            pipeline.zadd(key, {code_id: now.timestamp()})
+            pipeline.zcard(key)
+            pipeline.expire(key, CODES_WINDOW)
+            _, _, count, _ = await pipeline.execute()
+        return int(count) <= limit
+
+    async def erase_web_account(self, provider_user_id: str) -> None:
+        """Delete what is kept about one verified email.
+
+        Args:
+            provider_user_id: The auth provider's id of the email's account.
+
+        Raises:
+            redis.exceptions.RedisError: If Redis cannot be reached.
+        """
+        await self._redis.delete(_key(_WEB, provider_user_id, _CODES))

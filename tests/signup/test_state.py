@@ -94,3 +94,48 @@ async def test_erasing_a_sender_removes_every_signup_key(
     await state.erase_sender(PLATFORM, sender_id)
 
     assert await signup_keys(ingestion_redis, sender_id) == []
+
+
+@pytest.fixture
+def provider_user_id() -> str:
+    return f"synthetic-provider-user-{uuid.uuid4()}"
+
+
+async def take_code_slot(state: SignupState, provider_user_id: str, now: datetime) -> bool:
+    return await state.take_code_slot(provider_user_id, uuid.uuid4().hex, now, limit=2)
+
+
+async def test_an_email_gets_codes_up_to_the_hourly_limit(
+    state: SignupState, provider_user_id: str
+) -> None:
+    taken = [await take_code_slot(state, provider_user_id, NOW) for _ in range(3)]
+
+    assert taken == [True, True, False]
+
+
+async def test_codes_older_than_an_hour_no_longer_count(
+    state: SignupState, provider_user_id: str
+) -> None:
+    await take_code_slot(state, provider_user_id, NOW)
+    await take_code_slot(state, provider_user_id, NOW)
+
+    assert await take_code_slot(state, provider_user_id, NOW + timedelta(hours=1, seconds=1))
+
+
+async def test_emails_are_counted_separately(state: SignupState, provider_user_id: str) -> None:
+    await take_code_slot(state, provider_user_id, NOW)
+    await take_code_slot(state, provider_user_id, NOW)
+
+    assert await take_code_slot(state, f"{provider_user_id}-other", NOW)
+
+
+async def test_the_code_count_expires_by_itself_and_erasing_removes_it(
+    state: SignupState, ingestion_redis: ArqRedis, provider_user_id: str
+) -> None:
+    await take_code_slot(state, provider_user_id, NOW)
+    (key,) = await signup_keys(ingestion_redis, provider_user_id)
+    assert 0 < await ingestion_redis.ttl(key) <= 3600
+
+    await state.erase_web_account(provider_user_id)
+
+    assert await signup_keys(ingestion_redis, provider_user_id) == []

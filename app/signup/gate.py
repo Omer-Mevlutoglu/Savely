@@ -3,8 +3,10 @@
 It reads each message in this order:
 
 1. **A tap on the Instagram confirmation** (`savely:signup:yes|no:<request id>`)
-   confirms or cancels that pairing request.
-2. **`LINK <code>`** claims the pairing request with that code. A sender may
+   confirms or cancels that pairing request. A "Yes, link" after the website's
+   confirmation links the account (`app.signup.linking`).
+2. **`LINK <code>`** claims the pairing request with that code, unless the
+   sender's account already has an email. A sender may
    send `PAIRING_MAX_FAILED_CLAIMS_PER_HOUR` codes that match no request in an
    hour; after that every code gets "too many attempts" until the hour passes.
 3. **Anything else** passes on to ingestion when the sender is linked (has a
@@ -54,9 +56,12 @@ _REPLY_TO_CLAIM = {
     ClaimOutcome.NOT_FOUND: SignupReply.CODE_NOT_WORKING,
     ClaimOutcome.EXPIRED: SignupReply.CODE_NOT_WORKING,
     ClaimOutcome.USED: SignupReply.CODE_USED,
+    ClaimOutcome.ALREADY_LINKED: SignupReply.ALREADY_LINKED,
 }
 _REPLY_TO_ANSWER = {
     AnswerOutcome.CONFIRMED: SignupReply.CONFIRMED_ON_INSTAGRAM,
+    AnswerOutcome.LINKED: SignupReply.LINKED,
+    AnswerOutcome.ALREADY_LINKED: SignupReply.ALREADY_LINKED,
     AnswerOutcome.CANCELLED: SignupReply.CANCELLED,
     AnswerOutcome.NOT_OPEN: SignupReply.NOT_OPEN,
 }
@@ -82,6 +87,7 @@ class SignupGate:
         state: SignupState,
         job_queue: JobQueue,
         settings: AuthSettings,
+        provider: str,
         clock: Clock = _utc_now,
     ) -> None:
         """Create the gate.
@@ -91,12 +97,14 @@ class SignupGate:
             state: The reminder limit and wrong-code counts, in Redis.
             job_queue: Where reply jobs are queued.
             settings: Whether the gate is on, and its limits.
+            provider: The auth provider's name, stored with a new link.
             clock: Returns the current time in UTC; tests pass a fixed one.
         """
         self._session_factory = session_factory
         self._state = state
         self._job_queue = job_queue
         self._settings = settings
+        self._provider = provider
         self._clock = clock
 
     async def admit(self, message: SenderMessage) -> GateDecision:
@@ -133,13 +141,16 @@ class SignupGate:
         return read_link_message(text, self._settings.pairing_code_length)
 
     async def _answer_tap(self, message: SenderMessage, tap: SignupTap) -> None:
-        answer_request = (
-            confirm_on_instagram if tap.answer is SignupAnswer.YES else cancel_on_instagram
-        )
+        platform, sender_id, now = message.platform, message.sender_id, self._clock()
         async with self._session_factory.begin() as session:
-            outcome = await answer_request(
-                session, tap.request_id, message.platform, message.sender_id, self._clock()
-            )
+            if tap.answer is SignupAnswer.YES:
+                outcome = await confirm_on_instagram(
+                    session, tap.request_id, platform, sender_id, now, self._provider
+                )
+            else:
+                outcome = await cancel_on_instagram(
+                    session, tap.request_id, platform, sender_id, now
+                )
         logger.info("signup_confirmation_answered", extra={"outcome": outcome.value})
         await self._queue_reply(message, _REPLY_TO_ANSWER[outcome])
 

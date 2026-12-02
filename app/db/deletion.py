@@ -42,6 +42,7 @@ from app.db.models import (
     PlatformAccount,
     SavedItem,
     User,
+    WebIdentity,
 )
 
 logger = logging.getLogger(__name__)
@@ -110,7 +111,8 @@ async def delete_user_data(
 
     The user's saved items go with their raw wording, entity links and
     enrichment runs, as do platform accounts, entity statuses, conversation
-    messages and the pairing requests their platform accounts claimed. Each
+    messages, the web identity, and the pairing requests their platform
+    accounts claimed or their verified email opened. Each
     vocabulary value loses one from its `item_count` for every deleted item
     that used it. The shared tables keep their rows: entities,
     streaming availability, vocabulary values and aliases.
@@ -153,6 +155,7 @@ async def delete_user_data(
         },
     )
     await session.execute(_delete_claimed_pairing_requests(user_id))
+    await session.execute(_delete_opened_pairing_requests(user_id))
     await session.execute(delete(User).where(User.id == user_id))
     return len(saved_item_ids)
 
@@ -163,6 +166,11 @@ def _delete_claimed_pairing_requests(user_id: uuid.UUID) -> Delete:
     )
     claimant = tuple_(PairingRequest.claimed_platform, PairingRequest.claimed_platform_user_id)
     return delete(PairingRequest).where(claimant.in_(user_accounts))
+
+
+def _delete_opened_pairing_requests(user_id: uuid.UUID) -> Delete:
+    user_identities = select(WebIdentity.provider_user_id).where(WebIdentity.user_id == user_id)
+    return delete(PairingRequest).where(PairingRequest.provider_user_id.in_(user_identities))
 
 
 class ErasureDeadlinePassedError(Exception):

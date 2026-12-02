@@ -33,7 +33,14 @@ from app.signup.replies import SignupAnswer, SignupReply, signup_payload
 from app.signup.state import SignupState
 from tests.conftest import TEST_PAIRING_MAX_FAILED_CLAIMS_PER_HOUR, make_auth_settings
 from tests.db_factories import count_rows
-from tests.signup.support import NOW, PLATFORM, add_linked_account, add_pairing_request, new_code
+from tests.signup.support import (
+    NOW,
+    PLATFORM,
+    PROVIDER,
+    add_linked_account,
+    add_pairing_request,
+    new_code,
+)
 from tests.webhooks import (
     REEL_SHARE,
     TEXT_QUESTION,
@@ -77,6 +84,7 @@ def build_gate(
         signup_state,
         job_queue,
         make_auth_settings(signup_gate_enabled=enabled),
+        PROVIDER,
         clock=lambda: NOW,
     )
 
