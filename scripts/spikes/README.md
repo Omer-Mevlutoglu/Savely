@@ -96,13 +96,15 @@ Extra keys in the manifest are ignored. Only the file name of `audio_file` is us
 
 On 1 Dec 2026 OpenRouter removed `google/gemini-2.5-flash`, the escalation model, and every save that needed it failed with HTTP 404. This spike compares the candidates for `ESCALATION_MODEL` on real saves labelled by hand, of every kind: places, movies, study material, sport, music, scenery and anything else. The results and the model Muhammed chooses go into [`docs/decisions/0022-video-model.md`](../../docs/decisions/0022-video-model.md).
 
+**Version A (Muhammed, 2 Dec 2026):** at most $1.50 in total, so each case runs **once** on **five candidates** (DeepSeek was dropped), over a ten-reel subset: at most 100 requests. One run per case means **no consistency measurement**; the reports say so.
+
 ### Safe by default
 
 ```bash
 python -m scripts.spikes.video_models --cases /path/outside/the/repo/cases.jsonl
 ```
 
-Run it from the repository root, in the project's virtualenv, on a machine with `ffmpeg` and `ffprobe` (the worker image has both; `--ffmpeg` and `--ffprobe` take other paths). Without `--live`, **nothing is sent and no key is needed**. The command checks every case, measures every video and samples its frames, then logs the plan: the most calls a live run would send (cases × 6 models × 3 runs × 2 steps), and the most they could cost, in total and per model.
+Run it from the repository root, in the project's virtualenv, on a machine with `ffmpeg` and `ffprobe` (the worker image has both; `--ffmpeg` and `--ffprobe` take other paths). Without `--live`, **nothing is sent and no key is needed**. The command checks every case and measures every video (sampling frames only if a candidate takes them; none does in version A), then logs the plan: the most calls a live run would send (cases × 5 models × 1 run × 2 steps, so 100 for ten cases), and the most they could cost, in total and per model.
 
 ### A live run costs money and needs Muhammed's approval
 
@@ -147,7 +149,7 @@ The clients come from `app.models.factory.build_model_clients`, with production'
 The media:
 
 - models that take video get the stored MP4;
-- `deepseek/deepseek-v4.1-flash-1017` takes images only (OpenRouter offers it no video input), so it gets **8 separate JPEG frames** in both steps. Each is the first frame at or after the middle of one of 8 equal stretches of the video, taken with an exact seek, and no taller than 720 px (never enlarged; stored videos are 360 px tall). Every run uses the same frames;
+- a model that takes images only would get **8 separate JPEG frames** in both steps. Each is the first frame at or after the middle of one of 8 equal stretches of the video, taken with an exact seek, and no taller than 720 px (never enlarged; stored videos are 360 px tall). Every run uses the same frames. `deepseek/deepseek-v4.1-flash-1017` (OpenRouter offers it no video input) was that candidate until Muhammed dropped it on 2 Dec 2026; no candidate takes frames now, so none are sampled;
 - an image case is shown as it is to every model.
 
 Models without audio input still get the speech through the transcript. Calls go run by run, case by case, model by model, four attempts at a time.
@@ -173,10 +175,10 @@ The videos are Muhammed's real saves, so neither they nor the labels are ever co
 
 ### What it measures
 
-Per model: the **type** correct; the named thing correct; hallucinated names (a name given when the label says none); the category correct; the area correct; invalid or empty output; the error rate; median and 90th-percentile latency of both calls together; the cost per save; how many cases ended the same way in all 3 runs; and the providers that served it (the models are not pinned). `report.md` also has a per-case table, the pending name checks, and every failed attempt with its step and charge. `report.json` has every attempt with its calls and the model's answer.
+Per model: the **type** correct; the named thing correct; hallucinated names (a name given when the label says none); the category correct; the area correct; invalid or empty output; the error rate; median and 90th-percentile latency of both calls together; the cost per save; how many cases ended the same way in every run (with one run per case, the version A setting, this is **not measured**, and the reports say so: `report.md` in its header and the "Stable cases" column, `report.json` with `consistency_measured: false` and `stable_cases: null`); and the providers that served it (the models are not pinned). `report.md` also has a per-case table, the pending name checks, and every failed attempt with its step and charge. `report.json` has every attempt with its calls and the model's answer.
 
 **The scoring contract.** The label is read only after both calls.
-- **Type:** correct when the attempt was answered and the type the model picked equals the label's. A right type followed by a failed or invalid extraction earns no credit; the picked type stays in `report.json` and the failures table. The type answer must be exactly the one-field object its schema allows; any other field makes it invalid, and no extraction is sent.
+- **Type:** correct when the attempt was answered and the type the model picked equals the label's. A right type followed by a failed or invalid extraction earns no credit; the picked type stays in `report.json`. The type answer must be exactly the one-field object its schema allows; any other field makes it invalid, and no extraction is sent.
 - **Name and area:** read through the schema of the type the model picked, never the label's. With mentions, the name is looked for in their name fields (a place's `name`, a movie's `title`) and the area in the field the type's area filter reads (a place's `area_hint`), as search reads them; a name only in the summary doesn't count there. An answer without mentions (no type, `study`), or an area its schema has no field for (a movie's), is looked for anywhere in the answer's text.
 - **Category:** the answer's `category`.
 - **Matching:** a wording counts when it appears as whole words, after case, accents and punctuation are folded (`scoring.py`).

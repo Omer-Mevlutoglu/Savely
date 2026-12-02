@@ -11,7 +11,7 @@ from scripts.spikes.video_models.media import (
     frame_times,
     prepare_media,
 )
-from scripts.spikes.video_models.settings import FRAMES_PER_VIDEO, MediaInput
+from scripts.spikes.video_models.settings import FRAMES_PER_VIDEO, CandidateModel, MediaInput
 from tests.spikes.video_support import (
     FRAME_BYTES,
     VIDEO_SECONDS,
@@ -19,6 +19,9 @@ from tests.spikes.video_support import (
     case_line,
     write_media,
 )
+
+VIDEO_MODEL = CandidateModel("test/video", MediaInput.VIDEO, True, 1.0, 1.0)
+FRAMES_MODEL = CandidateModel("test/frames", MediaInput.FRAMES, False, 1.0, 1.0)
 
 
 def media_case(tmp_path: Path, name: str = "cafe.mp4", case_id: str = "cafe") -> VideoCase:
@@ -34,7 +37,7 @@ def test_frames_are_taken_at_the_middle_of_equal_stretches() -> None:
 async def test_a_video_is_kept_whole_and_sampled_into_separate_frames(tmp_path: Path) -> None:
     reader = FakeMediaReader()
 
-    (prepared,) = await prepare_media([media_case(tmp_path)], reader)
+    (prepared,) = await prepare_media([media_case(tmp_path)], reader, [VIDEO_MODEL, FRAMES_MODEL])
 
     assert prepared.original == Video(data=b"synthetic video", mime_type="video/mp4")
     assert prepared.duration_seconds == VIDEO_SECONDS
@@ -45,10 +48,25 @@ async def test_a_video_is_kept_whole_and_sampled_into_separate_frames(tmp_path: 
     assert prepared.parts_for(MediaInput.FRAMES) == list(prepared.frames)
 
 
+async def test_no_frames_are_taken_when_every_candidate_takes_video(tmp_path: Path) -> None:
+    reader = FakeMediaReader()
+    case = media_case(tmp_path)
+
+    (prepared,) = await prepare_media([case], reader, [VIDEO_MODEL])
+
+    assert reader.probed == [case.media_path]
+    assert prepared.duration_seconds == VIDEO_SECONDS
+    assert reader.frames_at == []
+    assert prepared.frames == ()
+    assert prepared.parts_for(MediaInput.VIDEO) == [prepared.original]
+
+
 async def test_an_image_is_shown_as_it_is_to_every_model(tmp_path: Path) -> None:
     reader = FakeMediaReader()
 
-    (prepared,) = await prepare_media([media_case(tmp_path, "poster.jpg")], reader)
+    (prepared,) = await prepare_media(
+        [media_case(tmp_path, "poster.jpg")], reader, [VIDEO_MODEL, FRAMES_MODEL]
+    )
 
     assert reader.probed == []
     assert reader.frames_at == []
@@ -59,7 +77,9 @@ async def test_an_image_is_shown_as_it_is_to_every_model(tmp_path: Path) -> None
 
 async def test_a_video_of_unknown_length_is_refused_with_its_case(tmp_path: Path) -> None:
     with pytest.raises(MediaPreparationError, match="case cafe: the video's length is unknown"):
-        await prepare_media([media_case(tmp_path)], FakeMediaReader(duration_seconds=None))
+        await prepare_media(
+            [media_case(tmp_path)], FakeMediaReader(duration_seconds=None), [VIDEO_MODEL]
+        )
 
 
 def fake_program(folder: Path, script: str) -> str:

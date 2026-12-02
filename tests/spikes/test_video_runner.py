@@ -60,7 +60,8 @@ from tests.spikes.video_support import (
 )
 
 VIDEO_MODEL = CANDIDATE_MODELS[0]
-FRAMES_MODEL = next(model for model in CANDIDATE_MODELS if model.media_input is MediaInput.FRAMES)
+# No candidate takes frames since DeepSeek was dropped; the frames path is checked with this one.
+FRAMES_MODEL = CandidateModel("test/frames-only", MediaInput.FRAMES, False, 0.60, 2.40)
 GENEROUS_CAP = 100.0
 FAKE_KEY = "sk-test-not-a-real-key"
 PIPELINE = production_pipeline_settings()
@@ -99,7 +100,7 @@ async def compare(
     ledger: SpendLedger | None = None,
 ) -> list[Attempt]:
     case_list = list(cases) if cases is not None else [labelled_case(tmp_path)]
-    media = list(await prepare_media(case_list, FakeMediaReader()))
+    media = list(await prepare_media(case_list, FakeMediaReader(), models))
     attempts: list[Attempt] = []
     key_settings = candidate_model_settings(FAKE_KEY, models[0].model_id)
     async with open_http_client(key_settings, fake.transport()) as http_client:
@@ -337,7 +338,7 @@ async def test_an_all_invalid_run_reaches_the_ledger_and_the_cost_summary(
     fake = FakeOpenRouter(lambda request, body: fixture_reply(content, cost=INVALID_CHARGE))
     ledger = SpendLedger(cap_usd=GENEROUS_CAP, spent_before_usd=0.0)
     case = labelled_case(tmp_path)
-    (media,) = await prepare_media([case], FakeMediaReader())
+    (media,) = await prepare_media([case], FakeMediaReader(), [VIDEO_MODEL])
     estimate = estimate_call_usd(VIDEO_MODEL, case, media, PIPELINE.extraction_max_output_tokens)
 
     attempts = await compare(tmp_path, fake, [VIDEO_MODEL], cases=[case], runs=3, ledger=ledger)
@@ -376,11 +377,11 @@ async def test_estimates_follow_the_media_the_model_sees_and_ignore_the_label(
 ) -> None:
     case = labelled_case(tmp_path)
     other_label = labelled_case(tmp_path, type_name="none", name=NONE_LABEL, area=NONE_LABEL)
-    (media,) = await prepare_media([case], FakeMediaReader())
     max_tokens = PIPELINE.extraction_max_output_tokens
     video = CandidateModel("a/video", MediaInput.VIDEO, True, 1.0, 0.0)
     frames = CandidateModel("a/frames", MediaInput.FRAMES, False, 1.0, 0.0)
     output_only = CandidateModel("a/output", MediaInput.VIDEO, True, 0.0, 1.0)
+    (media,) = await prepare_media([case], FakeMediaReader(), [video, frames])
 
     media_difference = estimate_call_usd(video, case, media, max_tokens) - estimate_call_usd(
         frames, case, media, max_tokens

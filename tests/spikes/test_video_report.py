@@ -132,6 +132,20 @@ def test_a_case_is_stable_only_when_every_run_ended_the_same_way() -> None:
     assert summarize(MODEL, [NAMED], stable).stable_cases == Rate(1, 1)
 
 
+def test_one_run_per_case_reports_consistency_as_not_measured_never_as_stable() -> None:
+    attempts = [attempt("named", 1, AttemptOutcome.ANSWERED, RIGHT, cost=0.002)]
+    info = RunInfo(prompts_version="v", runs_per_case=1, spend_lines=(), finished=True)
+
+    summary = summarize(MODEL, [NAMED], attempts)
+    report = render_report(CANDIDATE_MODELS, [NAMED], attempts, info)
+
+    assert summary.stable_cases is None
+    assert "1 run per case, so consistency between runs is not measured" in report
+    assert "| 0 / 0 | not measured | Google AI Studio |" in report
+    assert "Each case ran once" in report.split("### How to read it")[1]
+    assert "A stable case ended the same way" not in report
+
+
 def test_a_model_without_attempts_reads_as_not_applicable() -> None:
     summary = summarize("other/model", [NAMED], ATTEMPTS)
 

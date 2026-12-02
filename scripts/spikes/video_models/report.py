@@ -5,8 +5,8 @@ and an attempt that failed or gave an invalid answer counts as wrong:
 
 - type correct: the attempt was answered and the type the candidate picked
   equals the label's, over every attempt. A right type followed by a failed or
-  invalid extraction earns no credit; the picked type is still kept for the
-  failures table and `report.json`;
+  invalid extraction earns no credit; the picked type is still kept in
+  `report.json`;
 - the named thing: over cases whose label names one;
 - the area: over cases whose label gives one;
 - the category: over every attempt;
@@ -27,7 +27,8 @@ it, and the spending ledger keeps their estimates. The spending section counts
 calls of each kind and explains how to reconcile with OpenRouter's dashboard.
 
 A case is **stable** when every run of it ended the same way, with the same type
-and score.
+and score. Stability needs more than one run of a case: with one run per case
+(`RUNS_PER_CASE`, set for the budget) it is **not measured**, never shown as 100%.
 """
 
 import json
@@ -49,6 +50,7 @@ from scripts.spikes.video_models.settings import (
 )
 
 NOT_APPLICABLE = "n/a"
+NOT_MEASURED = "not measured"
 
 
 @dataclass(frozen=True)
@@ -93,7 +95,8 @@ class ModelSummary:
         unknown_charges: Attempts with a call whose reply had no usage.
         estimated_charges: Attempts with a call that only has its estimate.
         stable_cases: Cases whose every run ended the same way, over cases with
-            more than one run.
+            more than one run; `None` when no case ran more than once, so
+            consistency was not measured.
         providers: The upstream providers that served its replies, sorted.
     """
 
@@ -112,7 +115,7 @@ class ModelSummary:
     mean_cost_usd: float | None
     unknown_charges: int
     estimated_charges: int
-    stable_cases: Rate
+    stable_cases: Rate | None
     providers: tuple[str, ...]
 
 
@@ -200,7 +203,7 @@ def _type_credited(attempt: Attempt, expected_type: str) -> bool:
     """Whether an attempt earns type credit: it was answered and picked the label's type.
 
     A failed or invalid attempt earns none, even when its type step picked right;
-    its `inferred_type` is still kept, for the failures table and `report.json`.
+    its `inferred_type` is still kept in `report.json`.
     """
     return attempt.outcome is AttemptOutcome.ANSWERED and attempt.inferred_type == expected_type
 
@@ -214,13 +217,15 @@ def _outcome_rate(attempts: Sequence[Attempt], outcome: AttemptOutcome) -> Rate:
     return Rate(count=sum(attempt.outcome is outcome for attempt in attempts), total=len(attempts))
 
 
-def _stability(attempts: Sequence[Attempt]) -> Rate:
+def _stability(attempts: Sequence[Attempt]) -> Rate | None:
     by_case: dict[str, list[tuple[AttemptOutcome, str | None, AnswerScore | None]]] = {}
     for attempt in attempts:
         by_case.setdefault(attempt.case_id, []).append(
             (attempt.outcome, attempt.inferred_type, attempt.score)
         )
     repeated = [results for results in by_case.values() if len(results) > 1]
+    if not repeated:
+        return None
     stable = sum(len(set(results)) == 1 for results in repeated)
     return Rate(count=stable, total=len(repeated))
 
@@ -255,10 +260,10 @@ def render_report(
     sections = [
         "## Video model comparison (SAV-61)\n\n"
         f"{datetime.now(UTC):%Y-%m-%d %H:%M} UTC · {len(cases)} cases · "
-        f"{info.runs_per_case} runs per case · {len(models)} models · prompt version "
+        f"{_runs(info.runs_per_case)} · {len(models)} models · prompt version "
         f"`{info.prompts_version}` · {status}",
         _section("Results per model", _summary_table(summaries)),
-        _section("How to read it", _reading_note(models)),
+        _section("How to read it", _reading_note(models, info.runs_per_case)),
         _section("Per case", _case_table(models, cases, attempts)),
         _section("Pending name checks", _pending_table(attempts)),
         _section("Failed requests", _failures_table(attempts)),
@@ -267,7 +272,13 @@ def render_report(
     return "\n\n".join(sections) + "\n"
 
 
-def _reading_note(models: Sequence[CandidateModel]) -> str:
+def _runs(runs_per_case: int) -> str:
+    if runs_per_case == 1:
+        return "1 run per case, so consistency between runs is not measured"
+    return f"{runs_per_case} runs per case"
+
+
+def _reading_note(models: Sequence[CandidateModel], runs_per_case: int) -> str:
     framed = [model.model_id for model in models if model.media_input is MediaInput.FRAMES]
     frames = (
         f"{', '.join(f'`{model_id}`' for model_id in framed)} takes no video, so it gets "
@@ -275,6 +286,12 @@ def _reading_note(models: Sequence[CandidateModel]) -> str:
         f"each of {FRAMES_PER_VIDEO} equal stretches of the video. "
         if framed
         else ""
+    )
+    stability = (
+        "A stable case ended the same way, with the same type, in every run. "
+        if runs_per_case > 1
+        else "Each case ran once, so these results show no consistency between runs: "
+        "'Stable cases' reads 'not measured'. "
     )
     return (
         "Each attempt is two calls to the same model: the type step (production's type "
@@ -288,8 +305,7 @@ def _reading_note(models: Sequence[CandidateModel]) -> str:
         "save is the mean charge of an attempt whose every call OpenRouter priced, answered "
         "or invalid; 'unknown' counts attempts with a reply that carried no usage, and "
         "'estimate' attempts with a call that has only its estimate (no reply, or a reply "
-        "that was not JSON: the provider client drops its usage). A stable case ended the "
-        f"same way, with the same type, in every run. {frames}"
+        f"that was not JSON: the provider client drops its usage). {stability}{frames}"
         f"The baseline is `{BASELINE_MODEL_ID}`, the stopgap since 1 Dec 2026."
     )
 
@@ -313,7 +329,8 @@ def _summary_table(summaries: Sequence[ModelSummary]) -> str:
             f"| {_seconds(summary.slow_latency_seconds)} "
             f"| {_dollars(summary.mean_cost_usd)} "
             f"| {summary.unknown_charges} / {summary.estimated_charges} "
-            f"| {summary.stable_cases} | {_cell(', '.join(summary.providers)) or NOT_APPLICABLE} |"
+            f"| {NOT_MEASURED if summary.stable_cases is None else summary.stable_cases} "
+            f"| {_cell(', '.join(summary.providers)) or NOT_APPLICABLE} |"
         )
     return "\n".join(rows)
 

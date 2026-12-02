@@ -16,8 +16,9 @@ API_KEY_ENVIRONMENT_VARIABLE = "OPENROUTER_API_KEY"
 # (`production.py`).
 MAX_ATTEMPTS = 1
 
-# Each case goes to each model this many times, to see how much the answers vary.
-RUNS_PER_CASE = 3
+# Each case goes to each model this many times. One run fits Muhammed's $1.50 cap
+# for the ten-case run (2 Dec 2026); it measures no consistency between runs.
+RUNS_PER_CASE = 1
 # Requests in flight at the same time.
 CONCURRENT_REQUESTS = 4
 
@@ -89,7 +90,9 @@ class CandidateModel:
 # The candidates of SAV-61. Prices are the most expensive endpoint in OpenRouter's
 # public catalog (`/api/v1/models/{id}/endpoints`) on 1 Dec 2026: the models are
 # not pinned to a provider, so any endpoint may serve a request. The first
-# candidate is the stopgap in use since 1 Dec, the baseline.
+# candidate is the stopgap in use since 1 Dec, the baseline. Muhammed dropped
+# `deepseek/deepseek-v4.1-flash-1017` on 2 Dec 2026: it saw only frames, with no
+# sound, and was the second most expensive in the estimate.
 CANDIDATE_MODELS: tuple[CandidateModel, ...] = (
     CandidateModel("google/gemini-3.5-flash-lite", MediaInput.VIDEO, True, 0.54, 4.50),
     # Its endpoints charge up to $0.18 for text and video, and $0.30 for audio.
@@ -97,8 +100,5 @@ CANDIDATE_MODELS: tuple[CandidateModel, ...] = (
     CandidateModel("meta/muse-ember", MediaInput.VIDEO, True, 0.10, 0.50),
     CandidateModel("qwen/qwen3.8-flash", MediaInput.VIDEO, False, 0.15, 0.50),
     CandidateModel("z-ai/glm-5.3-flash", MediaInput.VIDEO, False, 0.225, 0.75),
-    # The ticket's $0.15 / $0.60 is DeepSeek's own endpoint, which doubles at peak
-    # hours; other endpoints charge from $0.02 / $0.20 up to $0.60 / $2.40.
-    CandidateModel("deepseek/deepseek-v4.1-flash-1017", MediaInput.FRAMES, False, 0.60, 2.40),
 )
 BASELINE_MODEL_ID = CANDIDATE_MODELS[0].model_id

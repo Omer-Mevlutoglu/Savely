@@ -31,6 +31,16 @@ from tests.spikes.video_support import (
 
 FAKE_KEY = "sk-test-not-a-real-key"
 CASES = 2
+# Muhammed's version A (2 Dec 2026): ten reels, one run, these five candidates.
+VERSION_A_CASES = 10
+VERSION_A_MODELS = (
+    "google/gemini-3.5-flash-lite",
+    "google/gemini-2.5-flash-lite",
+    "meta/muse-ember",
+    "qwen/qwen3.8-flash",
+    "z-ai/glm-5.3-flash",
+)
+VERSION_A_REQUESTS = 100
 ALL_ATTEMPTS = CASES * len(CANDIDATE_MODELS) * RUNS_PER_CASE
 ALL_REQUESTS = ALL_ATTEMPTS * CALLS_PER_ATTEMPT
 
@@ -93,6 +103,60 @@ def test_dry_run_sends_nothing_needs_no_key_and_logs_the_plan(
     assert plan["requests"] == ALL_REQUESTS
     assert set(plan["worst_case_usd_by_model"]) == {model.model_id for model in CANDIDATE_MODELS}
     assert plan["worst_case_usd"] == pytest.approx(sum(plan["worst_case_usd_by_model"].values()))
+
+
+def test_version_a_runs_each_case_once_on_the_five_candidates() -> None:
+    assert RUNS_PER_CASE == 1
+    assert tuple(model.model_id for model in CANDIDATE_MODELS) == VERSION_A_MODELS
+
+
+@pytest.fixture
+def ten_cases_file(tmp_path: Path) -> Path:
+    lines = [
+        case_line(write_media(tmp_path / "media", f"reel-{index}.mp4"), case_id=f"reel-{index}")
+        for index in range(VERSION_A_CASES)
+    ]
+    return write_cases(tmp_path, lines)
+
+
+def test_the_ten_case_dry_run_plans_at_most_one_hundred_requests_and_takes_no_frames(
+    ten_cases_file: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv(API_KEY_ENVIRONMENT_VARIABLE, raising=False)
+    reader = FakeMediaReader()
+    fake = FakeOpenRouter()
+
+    assert run(["--cases", str(ten_cases_file)], fake, reader) == 0
+
+    assert fake.requests == []
+    (plan,) = log_lines(capsys, "plan")
+    assert plan["requests"] == VERSION_A_REQUESTS
+    assert tuple(plan["worst_case_usd_by_model"]) == VERSION_A_MODELS
+    assert len(reader.probed) == VERSION_A_CASES
+    assert reader.frames_at == []
+
+
+@pytest.mark.usefixtures("with_key")
+def test_the_cap_check_uses_the_dry_run_plan_and_a_run_stays_within_it(
+    ten_cases_file: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert run(["--cases", str(ten_cases_file)], FakeOpenRouter()) == 0
+    (plan,) = log_lines(capsys, "plan")
+    worst_case = plan["worst_case_usd"]
+    refused = FakeOpenRouter()
+    output = tmp_path / "out"
+    sent = FakeOpenRouter()
+
+    below = live_arguments(ten_cases_file, tmp_path / "refused", cap=str(worst_case * 0.999))
+    assert run(below, refused) == 1
+    assert run(live_arguments(ten_cases_file, output, cap=str(worst_case * 1.001)), sent) == 0
+
+    assert refused.requests == []
+    assert len(sent.requests) == plan["requests"] == VERSION_A_REQUESTS
+    document = json.loads((output / "report.json").read_text("utf-8"))
+    assert (document["runs_per_case"], document["consistency_measured"]) == (1, False)
+    assert {model["stable_cases"] for model in document["models"]} == {None}
+    assert "consistency between runs is not measured" in (output / "report.md").read_text("utf-8")
 
 
 def test_live_run_without_a_key_sends_nothing(

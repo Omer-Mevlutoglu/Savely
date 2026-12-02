@@ -1,9 +1,9 @@
 """Command line for the SAV-61 video model comparison.
 
 Without `--live` nothing is sent and no key is needed: the cases are checked,
-every video is measured and its frames are sampled, and the plan is logged
-(how many requests, and the most they could cost). With `--live` every case
-goes to every candidate `RUNS_PER_CASE` times, and `report.md` and
+every video is measured (and its frames sampled if a candidate takes frames),
+and the plan is logged (how many requests, and the most they could cost). With
+`--live` every case goes to every candidate `RUNS_PER_CASE` times, and `report.md` and
 `report.json` are written to a folder outside the repository. With
 `--rescore`, a finished `report.json` is scored again with a person's name
 judgments (`judgments.py`), and new reports are written; nothing is sent and
@@ -169,7 +169,7 @@ def main(
             timeout_seconds=MEDIA_TOOL_TIMEOUT_SECONDS,
             stop_timeout_seconds=MEDIA_TOOL_STOP_TIMEOUT_SECONDS,
         )
-        media = asyncio.run(prepare_media(cases, reader))
+        media = asyncio.run(prepare_media(cases, reader, CANDIDATE_MODELS))
         plan = build_plan(CANDIDATE_MODELS, cases, media, RUNS_PER_CASE)
         logger.info("plan", extra=asdict(plan))
         if not options.live:
@@ -500,6 +500,7 @@ def _write_reports(
         "generated_at": datetime.now(UTC).isoformat(),
         "prompts_version": prompts_version,
         "runs_per_case": runs_per_case,
+        "consistency_measured": runs_per_case > 1,
         **extra,
         "spend": asdict(spend),
         "models": [

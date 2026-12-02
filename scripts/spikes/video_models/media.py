@@ -2,6 +2,8 @@
 
 Every model sees the same bytes in every run: the stored file as it is, or, for
 a model that takes no video, the same `FRAMES_PER_VIDEO` separate JPEG frames.
+Frames are sampled only when a candidate takes frames; otherwise ffmpeg only
+measures each video's length.
 
 **Where the frames come from.** The video is cut into `FRAMES_PER_VIDEO` equal
 stretches of length S, and from each the first frame at or after its middle,
@@ -29,6 +31,7 @@ from scripts.spikes.video_models.settings import (
     FRAME_MAX_HEIGHT_PIXELS,
     FRAME_MIME_TYPE,
     FRAMES_PER_VIDEO,
+    CandidateModel,
     MediaInput,
 )
 
@@ -73,7 +76,8 @@ class PreparedMedia:
         case_id: The case.
         kind: Video or image.
         original: The stored file as it is.
-        frames: The sampled frames of a video; empty for an image.
+        frames: The sampled frames of a video; empty for an image, or when no
+            candidate takes frames.
         duration_seconds: The video's length; `None` for an image.
     """
 
@@ -213,13 +217,16 @@ def _kill(process: asyncio.subprocess.Process) -> None:
 
 
 async def prepare_media(
-    cases: Sequence[VideoCase], reader: MediaReader
+    cases: Sequence[VideoCase], reader: MediaReader, models: Sequence[CandidateModel]
 ) -> tuple[PreparedMedia, ...]:
-    """Read every case's media and sample the frames of every video, one case at a time.
+    """Read every case's media, one case at a time, and measure every video.
+
+    A video's frames are sampled only when one of `models` takes frames.
 
     Args:
         cases: The cases.
         reader: Measures videos and takes frames.
+        models: The candidates the media is for.
 
     Returns:
         One entry per case, in the same order.
@@ -228,16 +235,17 @@ async def prepare_media(
         MediaPreparationError: If a file cannot be read, a video's length is
             unknown, or a frame cannot be taken. The message names the case.
     """
+    sample_frames = any(model.media_input is MediaInput.FRAMES for model in models)
     prepared = []
     for case in cases:
         try:
-            prepared.append(await _prepare(case, reader))
+            prepared.append(await _prepare(case, reader, sample_frames))
         except MediaPreparationError as error:
             raise MediaPreparationError(f"case {case.id}: {error}") from error
     return tuple(prepared)
 
 
-async def _prepare(case: VideoCase, reader: MediaReader) -> PreparedMedia:
+async def _prepare(case: VideoCase, reader: MediaReader, sample_frames: bool) -> PreparedMedia:
     try:
         data = await asyncio.to_thread(case.media_path.read_bytes)
     except OSError as error:
@@ -253,12 +261,17 @@ async def _prepare(case: VideoCase, reader: MediaReader) -> PreparedMedia:
     duration_seconds = await reader.duration_seconds(case.media_path)
     if duration_seconds is None or duration_seconds <= 0:
         raise MediaPreparationError("the video's length is unknown")
-    frames = tuple(
-        [
-            Image(data=await reader.frame(case.media_path, at_seconds), mime_type=FRAME_MIME_TYPE)
-            for at_seconds in frame_times(duration_seconds)
-        ]
-    )
+    frames: tuple[Image, ...] = ()
+    if sample_frames:
+        frames = tuple(
+            [
+                Image(
+                    data=await reader.frame(case.media_path, at_seconds),
+                    mime_type=FRAME_MIME_TYPE,
+                )
+                for at_seconds in frame_times(duration_seconds)
+            ]
+        )
     logger.info(
         "case_media_prepared",
         extra={"case": case.id, "duration_seconds": duration_seconds, "frames": len(frames)},
