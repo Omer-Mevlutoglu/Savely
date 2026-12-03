@@ -233,12 +233,36 @@ class SignupWebsite:
         )
 
     async def verify(self, session_token: str) -> VerifiedSession:
-        """Check the browser's session with the provider.
+        """Check the browser's session with the provider, changing nothing, for showing a page.
 
         Args:
             session_token: The token from the cookie.
 
-        A session of an account erased by "delete my data" is never accepted.
+        A session of an account erased by "delete my data" is never accepted;
+        its deletion at the provider is left to a form or the signup cleanup.
+
+        Returns:
+            The session.
+
+        Raises:
+            app.auth.base.SessionInvalidError: If it is not valid, or its
+                account was erased.
+            app.auth.base.AuthProviderError: If the provider failed.
+        """
+        verified = await self._provider.verify_session(session_token)
+        if await self._deletions.waits_for_erasure(verified.provider_user_id):
+            raise SessionInvalidError
+        return verified
+
+    async def verify_for_change(self, session_token: str) -> VerifiedSession:
+        """Check the browser's session with the provider before a form changes something.
+
+        Args:
+            session_token: The token from the cookie.
+
+        A session of an account erased by "delete my data" is never accepted;
+        if that account still waits to be deleted at the provider, it is
+        deleted now.
 
         Returns:
             The session.

@@ -10,7 +10,8 @@
 | `POST /signup/confirm`, `/signup/cancel` | Answer "You're linking @handle" |
 | `POST /signup/sign-out` | Ends the session, to start again with another email |
 
-Opening a page changes nothing; only posting a form does, and every form
+Opening a page changes nothing in Savely or at the auth provider; it only
+checks the session. Only posting a form changes something, and every form
 carries a CSRF token. Three cookies, all `Secure`, `HttpOnly`, `SameSite=Lax`
 and limited to `/signup`: the CSRF token, the provider's id of the email
 between the two sign-in steps, and the provider's session token. The pairing
@@ -98,6 +99,8 @@ _templates = Environment(
 
 SignedInHandler = Callable[[VerifiedSession], Awaitable[Response]]
 Answer = Callable[[VerifiedSession, uuid.UUID], Awaitable[WebAnswer]]
+# `SignupWebsite.verify` for showing a page, `verify_for_change` before a form's change.
+Verify = Callable[[str], Awaitable[VerifiedSession]]
 
 
 def create_signup_router(website: SignupWebsite, settings: AuthSettings) -> APIRouter:
@@ -193,7 +196,7 @@ def create_signup_router(website: SignupWebsite, settings: AuthSettings) -> APIR
             notice = _NOTICES.get(request.query_params.get("notice", ""))
             return pages.status(request, page.state, page.request_id, page.handle, notice)
 
-        return await _signed_in(request, website, pages, show)
+        return await _signed_in(request, website.verify, pages, show)
 
     @router.post("/pair", response_class=HTMLResponse)
     async def issue_code(request: Request) -> Response:
@@ -210,7 +213,7 @@ def create_signup_router(website: SignupWebsite, settings: AuthSettings) -> APIR
                 return _redirect(f"{SIGNUP_PATH}/pair?notice=too_many_codes")
             return _redirect(f"{SIGNUP_PATH}/pair")
 
-        return await _signed_in(request, website, pages, issue)
+        return await _signed_in(request, website.verify_for_change, pages, issue)
 
     @router.post("/confirm", response_class=HTMLResponse)
     async def confirm(request: Request) -> Response:
@@ -364,13 +367,13 @@ async def _read_checked_form(request: Request, pages: _Pages) -> dict[str, str] 
 
 
 async def _signed_in(
-    request: Request, website: SignupWebsite, pages: _Pages, handler: SignedInHandler
+    request: Request, verify: Verify, pages: _Pages, handler: SignedInHandler
 ) -> Response:
     token = request.cookies.get(SESSION_COOKIE)
     if token is None:
         return _redirect(SIGNUP_PATH)
     try:
-        verified = await website.verify(token)
+        verified = await verify(token)
     except SessionInvalidError:
         response = _redirect(SIGNUP_PATH)
         response.delete_cookie(SESSION_COOKIE, path=SIGNUP_PATH, secure=True, httponly=True)
@@ -397,7 +400,7 @@ async def _answer(
         query = "" if notice is None else f"?notice={notice}"
         return _redirect(f"{SIGNUP_PATH}/pair{query}")
 
-    return await _signed_in(request, website, pages, answer_request)
+    return await _signed_in(request, website.verify_for_change, pages, answer_request)
 
 
 async def _session_is_valid(website: SignupWebsite, token: str) -> bool:

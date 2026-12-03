@@ -524,15 +524,35 @@ async def test_an_email_whose_deletion_still_fails_is_asked_to_come_back_later(
     assert "still removing your earlier Savely sign-in" in response.text
 
 
-async def test_a_session_of_an_erased_account_is_not_accepted(signup: Signup) -> None:
+async def test_opening_a_page_of_an_erased_account_signs_out_and_deletes_nothing(
+    signup: Signup,
+) -> None:
     email = new_email()
     browser = signup.browser()
     await sign_in(browser, email)
-    erased = await erasure_waits_at_the_provider(signup, email)
+    await erasure_waits_at_the_provider(signup, email)
 
     page = await browser.open("/signup/pair")
+    start = await browser.open("/signup")
 
     assert page.status_code == 303 and page.headers["location"] == "/signup"
+    assert start.status_code == 200 and "Send me a code" in start.text
+    assert signup.provider.deleted_users == []
+
+
+async def test_a_form_of_an_erased_account_finishes_its_deletion_and_is_refused(
+    signup: Signup,
+) -> None:
+    email = new_email()
+    browser = signup.browser()
+    await sign_in(browser, email)
+    page = await browser.open("/signup/pair")
+    erased = await erasure_waits_at_the_provider(signup, email)
+
+    response = await browser.submit("/signup/pair")
+
+    assert page.status_code == 200
+    assert response.status_code == 303 and response.headers["location"] == "/signup"
     assert signup.provider.deleted_users == [erased]
 
 

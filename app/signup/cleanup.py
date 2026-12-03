@@ -210,19 +210,31 @@ class ProviderAccountDeletions:
         Raises:
             sqlalchemy.exc.SQLAlchemyError: If the database cannot be reached.
         """
-        account = ProviderAccount(self._provider.name, provider_user_id)
+        if not await self.waits_for_erasure(provider_user_id):
+            return ErasureState.NONE
+        outcome = await self.delete_account(ProviderAccount(self._provider.name, provider_user_id))
+        return ErasureState.DELETED_NOW if outcome is Deletion.DELETED else ErasureState.PENDING
+
+    async def waits_for_erasure(self, provider_user_id: str) -> bool:
+        """Check, without changing anything, whether an account waits for "delete my data".
+
+        Args:
+            provider_user_id: The provider's id of the account.
+
+        Returns:
+            Whether its `erased` row is still there.
+
+        Raises:
+            sqlalchemy.exc.SQLAlchemyError: If the database cannot be reached.
+        """
         async with self._sessions() as session:
             waiting = await session.execute(
                 select(ProviderAccountDeletion.reason).where(
-                    ProviderAccountDeletion.provider == account.provider,
-                    ProviderAccountDeletion.provider_user_id == account.provider_user_id,
+                    ProviderAccountDeletion.provider == self._provider.name,
+                    ProviderAccountDeletion.provider_user_id == provider_user_id,
                 )
             )
-            reason = waiting.scalar_one_or_none()
-        if reason != ProviderDeletionReason.ERASED:
-            return ErasureState.NONE
-        outcome = await self.delete_account(account)
-        return ErasureState.DELETED_NOW if outcome is Deletion.DELETED else ErasureState.PENDING
+            return waiting.scalar_one_or_none() == ProviderDeletionReason.ERASED
 
     async def delete_accounts(
         self, accounts: Sequence[ProviderAccount], report: CleanupReport
