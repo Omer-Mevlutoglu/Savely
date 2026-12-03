@@ -83,14 +83,14 @@ async def test_the_signup_eraser_clears_the_counters_of_each_of_the_users_accoun
     async with session_factory.begin() as session:
         user_id = await add_linked_account(session, sender_id)
     for sender in (sender_id, stranger_id):
-        await state.record_failed_claim(PLATFORM, sender, "synthetic-mid", NOW)
+        await state.take_claim_attempt(PLATFORM, sender, "synthetic-mid", NOW)
 
     await UserDataEraser(
         session_factory, [SignupDataEraser(session_factory, state, ArqJobQueue(ingestion_redis))]
     ).erase(user_id)
 
-    assert await state.failed_claims(PLATFORM, sender_id, NOW) == 0
-    assert await state.failed_claims(PLATFORM, stranger_id, NOW) == 1
+    assert await state.take_claim_attempt(PLATFORM, sender_id, "synthetic-mid-2", NOW) == 1
+    assert await state.take_claim_attempt(PLATFORM, stranger_id, "synthetic-mid-2", NOW) == 2
 
 
 async def test_delete_my_data_removes_the_web_identity_and_the_requests_its_email_opened(

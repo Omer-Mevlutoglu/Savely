@@ -701,3 +701,23 @@ async def test_a_message_arriving_during_delete_my_data_does_not_create_a_new_ac
     assert await user_rows(session_factory) == users_before - 1
     assert not job_queue.named(ANSWER_CHAT_MESSAGE_JOB)
     assert replies_sent(job_queue) == [SignupReply.INVITE]
+
+
+async def test_a_right_code_does_not_count_as_a_wrong_one(
+    webhooks_with_gate: WebhookClientFactory,
+    session_factory: async_sessionmaker[AsyncSession],
+    job_queue: RecordingJobQueue,
+) -> None:
+    sender_id = new_sender()
+    client = webhooks_with_gate(True)
+    code = new_code()
+    await open_request(session_factory, code)
+
+    await deliver(client, text_webhook(sender_id, f"LINK {code}"))
+    for _ in range(TEST_PAIRING_MAX_FAILED_CLAIMS_PER_HOUR):
+        await deliver(client, text_webhook(sender_id, f"LINK {new_code()}"))
+
+    assert replies_sent(job_queue) == [
+        SignupReply.CONFIRM_LINK,
+        *[SignupReply.CODE_NOT_WORKING] * TEST_PAIRING_MAX_FAILED_CLAIMS_PER_HOUR,
+    ]

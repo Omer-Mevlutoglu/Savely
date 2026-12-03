@@ -6,7 +6,7 @@ platform and the sender's platform id, `savely:signup:<platform>:<sender id>:<na
 - `reminder` (string): set when an invitation is sent; it expires after
   `SIGNUP_REMINDER_INTERVAL_SECONDS`.
 - `failed_claims` (sorted set): the message ids of the sender's wrong codes,
-  scored by when they arrived.
+  and of a code being checked, scored by when they arrived.
 - `reply_jobs` (set): the ids of the signup replies queued for the sender, so
   "delete my data" can take them off the queue. Their arguments hold the
   sender's platform id.
@@ -105,32 +105,15 @@ class SignupState:
         """
         await self._redis.delete(_key(platform, sender_id, _REMINDER))
 
-    async def failed_claims(self, platform: str, sender_id: str, now: datetime) -> int:
-        """Count the sender's wrong codes within the last hour.
-
-        Args:
-            platform: The sender's platform.
-            sender_id: The sender's platform id.
-            now: The current time.
-
-        Returns:
-            How many different messages carried a wrong code.
-
-        Raises:
-            redis.exceptions.RedisError: If Redis cannot be reached.
-        """
-        key = _key(platform, sender_id, _FAILED_CLAIMS)
-        window_start = (now - FAILED_CLAIMS_WINDOW).timestamp()
-        async with self._redis.pipeline(transaction=True) as pipeline:
-            pipeline.zremrangebyscore(key, "-inf", window_start)
-            pipeline.zcard(key)
-            _, count = await pipeline.execute()
-        return int(count)
-
-    async def record_failed_claim(
+    async def take_claim_attempt(
         self, platform: str, sender_id: str, message_id: str, now: datetime
-    ) -> None:
-        """Count one message as a wrong code. A repeated delivery counts once.
+    ) -> int:
+        """Count a message with a code as an attempt, and return the attempts within the hour.
+
+        The attempt is recorded and counted in one transaction, so codes sent
+        together are all counted and none slips past the limit. A repeated
+        delivery of the same message counts once. Call `forget_claim_attempt`
+        when the code matched a request, so only wrong codes stay counted.
 
         Args:
             platform: The sender's platform.
@@ -138,14 +121,33 @@ class SignupState:
             message_id: The platform's id of the message.
             now: When it arrived.
 
+        Returns:
+            The sender's attempts within the last hour, this one included.
+
         Raises:
             redis.exceptions.RedisError: If Redis cannot be reached.
         """
         key = _key(platform, sender_id, _FAILED_CLAIMS)
         async with self._redis.pipeline(transaction=True) as pipeline:
+            pipeline.zremrangebyscore(key, "-inf", (now - FAILED_CLAIMS_WINDOW).timestamp())
             pipeline.zadd(key, {message_id: now.timestamp()}, nx=True)
+            pipeline.zcard(key)
             pipeline.expire(key, FAILED_CLAIMS_WINDOW)
-            await pipeline.execute()
+            _, _, count, _ = await pipeline.execute()
+        return int(count)
+
+    async def forget_claim_attempt(self, platform: str, sender_id: str, message_id: str) -> None:
+        """Stop counting a message whose code matched a request.
+
+        Args:
+            platform: The sender's platform.
+            sender_id: The sender's platform id.
+            message_id: The platform's id of the message.
+
+        Raises:
+            redis.exceptions.RedisError: If Redis cannot be reached.
+        """
+        await self._redis.zrem(_key(platform, sender_id, _FAILED_CLAIMS), message_id)
 
     async def remember_reply_job(self, platform: str, sender_id: str, job_id: str) -> None:
         """Note a signup reply about to be queued for a sender.

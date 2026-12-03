@@ -197,8 +197,11 @@ class SignupGate:
 
     async def _claim(self, message: SenderMessage, code: str) -> None:
         now = self._clock()
-        failed = await self._state.failed_claims(message.platform, message.sender_id, now)
-        if failed >= self._settings.pairing_max_failed_claims_per_hour:
+        # Counted before the lookup, so codes sent together can't all pass the limit.
+        attempts = await self._state.take_claim_attempt(
+            message.platform, message.sender_id, message.message_id, now
+        )
+        if attempts > self._settings.pairing_max_failed_claims_per_hour:
             logger.info("signup_code_refused", extra={"reason": "too_many_attempts"})
             await self._queue_reply(message, SignupReply.TOO_MANY_ATTEMPTS)
             return
@@ -206,9 +209,9 @@ class SignupGate:
             claim = await claim_pairing_request(
                 session, pairing_code_digest(code), message.platform, message.sender_id, now
             )
-        if claim.outcome is ClaimOutcome.NOT_FOUND:
-            await self._state.record_failed_claim(
-                message.platform, message.sender_id, message.message_id, now
+        if claim.outcome is not ClaimOutcome.NOT_FOUND:
+            await self._state.forget_claim_attempt(
+                message.platform, message.sender_id, message.message_id
             )
         logger.info("signup_code_claimed", extra={"outcome": claim.outcome.value})
         await self._queue_reply(message, _REPLY_TO_CLAIM[claim.outcome], claim.request_id)

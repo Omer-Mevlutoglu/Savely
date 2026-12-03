@@ -1,5 +1,6 @@
 """The signup gate's Redis state: the reminder limit and the wrong-code count."""
 
+import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
 
@@ -56,29 +57,35 @@ async def test_senders_have_separate_slots(state: SignupState, sender_id: str) -
     assert await state.take_reminder_slot(PLATFORM, f"{sender_id}-other", INTERVAL)
 
 
-async def test_a_repeated_delivery_of_a_wrong_code_counts_once(
+async def test_a_repeated_delivery_of_a_code_counts_once(
     state: SignupState, sender_id: str
 ) -> None:
-    await state.record_failed_claim(PLATFORM, sender_id, "mid-1", NOW)
-    await state.record_failed_claim(PLATFORM, sender_id, "mid-1", NOW)
-    await state.record_failed_claim(PLATFORM, sender_id, "mid-2", NOW)
+    await state.take_claim_attempt(PLATFORM, sender_id, "mid-1", NOW)
+    await state.take_claim_attempt(PLATFORM, sender_id, "mid-1", NOW)
 
-    assert await state.failed_claims(PLATFORM, sender_id, NOW) == 2
+    assert await state.take_claim_attempt(PLATFORM, sender_id, "mid-2", NOW) == 2
 
 
-async def test_wrong_codes_older_than_the_window_no_longer_count(
+async def test_attempts_older_than_the_window_no_longer_count(
     state: SignupState, sender_id: str
 ) -> None:
-    await state.record_failed_claim(PLATFORM, sender_id, "mid-old", NOW - FAILED_CLAIMS_WINDOW)
-    await state.record_failed_claim(PLATFORM, sender_id, "mid-new", NOW - timedelta(minutes=1))
+    await state.take_claim_attempt(PLATFORM, sender_id, "mid-old", NOW - FAILED_CLAIMS_WINDOW)
+    await state.take_claim_attempt(PLATFORM, sender_id, "mid-new", NOW - timedelta(minutes=1))
 
-    assert await state.failed_claims(PLATFORM, sender_id, NOW) == 1
+    assert await state.take_claim_attempt(PLATFORM, sender_id, "mid-now", NOW) == 2
+
+
+async def test_a_forgotten_attempt_no_longer_counts(state: SignupState, sender_id: str) -> None:
+    await state.take_claim_attempt(PLATFORM, sender_id, "mid-1", NOW)
+    await state.forget_claim_attempt(PLATFORM, sender_id, "mid-1")
+
+    assert await state.take_claim_attempt(PLATFORM, sender_id, "mid-2", NOW) == 1
 
 
 async def test_the_wrong_code_count_expires_by_itself(
     state: SignupState, ingestion_redis: ArqRedis, sender_id: str
 ) -> None:
-    await state.record_failed_claim(PLATFORM, sender_id, "mid-1", NOW)
+    await state.take_claim_attempt(PLATFORM, sender_id, "mid-1", NOW)
 
     (key,) = await signup_keys(ingestion_redis, sender_id)
     assert 0 < await ingestion_redis.ttl(key) <= FAILED_CLAIMS_WINDOW.total_seconds()
@@ -88,7 +95,7 @@ async def test_erasing_a_sender_removes_every_signup_key(
     state: SignupState, ingestion_redis: ArqRedis, sender_id: str
 ) -> None:
     await state.take_reminder_slot(PLATFORM, sender_id, INTERVAL)
-    await state.record_failed_claim(PLATFORM, sender_id, "mid-1", NOW)
+    await state.take_claim_attempt(PLATFORM, sender_id, "mid-1", NOW)
     await state.remember_reply_job(PLATFORM, sender_id, "synthetic-job")
     assert len(await signup_keys(ingestion_redis, sender_id)) == 3
 
@@ -151,3 +158,17 @@ async def test_the_code_count_expires_by_itself_and_erasing_removes_it(
     await state.erase_web_account(provider_user_id)
 
     assert await signup_keys(ingestion_redis, provider_user_id) == []
+
+
+async def test_attempts_sent_at_once_are_each_counted_once(
+    state: SignupState, sender_id: str
+) -> None:
+    limit = 5
+
+    counts = await asyncio.gather(
+        *(state.take_claim_attempt(PLATFORM, sender_id, f"mid-{n}", NOW) for n in range(limit + 3))
+    )
+
+    # Every attempt sees a different count, so exactly `limit` of them are within it.
+    assert sorted(counts) == list(range(1, limit + 4))
+    assert sum(count <= limit for count in counts) == limit
