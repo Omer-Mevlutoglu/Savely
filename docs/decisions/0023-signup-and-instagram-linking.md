@@ -1,6 +1,6 @@
-# 0021: Email signup on the website, linked to Instagram by a pairing code
+# 0023: Email signup on the website, linked to Instagram by a pairing code
 
-- Status: accepted. Omer approved the flow, the provider choice and the open points below on 2 Dec 2026.
+- Status: proposed, awaiting Muhammed's approval. Omer approved the flow, the provider choice and the open points below on 2 Dec 2026.
 - Date: 2026-12-02
 - Ticket: to be assigned; the work is split into three tickets (see [Work plan](#work-plan)).
 - Changes: ARCHITECTURE §3.1–3.2 (a gate before ingestion), §3.5 ("delete my data" also removes the web identity), §4 (two new tables) and §5 (a hosted auth provider). Those sections are updated together with the tickets' code, not by this record.
@@ -153,12 +153,11 @@ After a claim, a worker job looks up the sender's username through Meta's offici
 `UserDataEraser` also:
 - deletes the `web_identity` row (ticket 2) and the pairing requests claimed by the user's accounts (ticket 1);
 - deletes the reminder and attempt counters in Redis (ticket 1);
-- revokes the user's Stytch sessions;
-- deletes the Stytch user.
+- deletes the Stytch user, which also ends all of its Stytch sessions.
 
 If Stytch fails, Savely keeps only the Stytch user id in a retry record and retries the provider deletion later. Local data is gone either way. Deletion is complete only when Stytch confirms it.
 
-Expired pairing requests are removed after `PAIRING_CODE_TTL_SECONDS`, by the same kind of cron as the stuck-item sweeper. Stytch users who never linked are removed after 7 days.
+Pairing requests are removed `WEB_SESSION_MINUTES` after they expire, by the signup cleanup, an arq cron in the chat worker. Stytch users who never linked are removed `UNLINKED_WEB_ACCOUNT_TTL_SECONDS` (7 days) after their last email code or pairing request.
 
 Codes, tokens, emails, Instagram ids and message bodies never appear in logs.
 
@@ -185,11 +184,11 @@ Each ticket gets its own branch from the latest `upstream/main`, its own worktre
    - deleting the Stytch user and retrying it;
    - checks that grandfathered users keep their saves.
 
-Every ticket updates `docs/ARCHITECTURE.md`, `docs/development.md` and `.env.example` for what it adds. Pushing each branch and opening each pull request needs Omer's approval.
+Every ticket updates `docs/ARCHITECTURE.md`, `docs/development.md` and `.env.example` for what it adds. Pushing each branch and opening each pull request needs Omer's approval; merging into `main` needs Muhammed's.
 
 ## Implementation notes
 
-Decisions taken while building the tickets, within the design above.
+Decisions taken while building the tickets, within the design above. Omer approved each of them while building; they are part of this proposal and wait for Muhammed's approval with it.
 
 **Ticket 2 (web email signup).** Omer approved Jinja2 as the template library on 2 Dec 2026.
 - A pairing request is tied to the browser by a digest of Stytch's **session id**, not of the session token: the id never changes for a session, and it is only trusted after the token was verified.

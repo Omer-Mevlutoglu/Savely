@@ -1,4 +1,4 @@
-"""The signup cleanup: old pairing requests and auth provider accounts (decision record 0021).
+"""The signup cleanup: old pairing requests and auth provider accounts (decision record 0023).
 
 The chat worker runs `SignupCleanup.sweep` as an arq cron every
 `SIGNUP_CLEANUP_INTERVAL_SECONDS`. Each run does two things, each at most

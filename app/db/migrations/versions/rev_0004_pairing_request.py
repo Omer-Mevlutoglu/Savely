@@ -3,7 +3,7 @@
 Revision: 0004
 Revises: 0003
 
-Decision record 0021. The website opens a request with a one-time code; the
+Decision record 0023. The website opens a request with a one-time code; the
 sender who sends the code to the bot claims it; both sides confirm before the
 account is linked. A request has no `user_id`: it belongs to no Savely user
 until it is linked. Only digests of the code and the browser session are kept,

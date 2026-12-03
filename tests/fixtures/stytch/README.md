@@ -1,6 +1,6 @@
 # Stytch response fixtures
 
-Answers of Stytch's consumer API for the auth provider tests (decision record 0021, tickets 2 and 3).
+Answers of Stytch's consumer API for the auth provider tests (decision record 0023, tickets 2 and 3).
 
 All of them are **synthetic**: they follow the shapes in Stytch's API reference (pages
 "Send one-time passcode by email", "Authenticate one-time passcode", "Authenticate Session",

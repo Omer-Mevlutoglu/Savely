@@ -1,4 +1,4 @@
-"""Settings of the signup cleanup, which the chat worker runs (decision record 0021, point 10)."""
+"""Settings of the signup cleanup, which the chat worker runs (decision record 0023, point 10)."""
 
 from functools import lru_cache
 from typing import Self

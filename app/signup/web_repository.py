@@ -1,4 +1,4 @@
-"""Database work for the website's side of a pairing (decision record 0021).
+"""Database work for the website's side of a pairing (decision record 0023).
 
 A request belongs to the browser session that opened it: every function here
 finds it by the digest of the provider's session id, so one browser can never

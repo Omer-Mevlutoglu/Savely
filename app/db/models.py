@@ -98,7 +98,7 @@ class AliasStatus(StrEnum):
 
 
 class PairingStatus(StrEnum):
-    """Where a request to pair an Instagram account with an email is (decision record 0021).
+    """Where a request to pair an Instagram account with an email is (decision record 0023).
 
     The website opens a request with a code. The first sender who sends the code
     to the bot claims it. Once both sides confirm, it is linked. Either side can
@@ -113,7 +113,7 @@ class PairingStatus(StrEnum):
 
 
 class ProviderDeletionReason(StrEnum):
-    """Why an auth provider's account waits to be deleted (decision record 0021)."""
+    """Why an auth provider's account waits to be deleted (decision record 0023)."""
 
     ERASED = "erased"  # Its Savely user asked to delete their data.
     NEVER_LINKED = "never_linked"  # It verified an email but never finished a link.
@@ -390,7 +390,7 @@ class ConversationMessage(Base):
 
 
 class WebIdentity(Base):
-    """The auth provider's account that a user signed up with (decision record 0021).
+    """The auth provider's account that a user signed up with (decision record 0023).
 
     One per user, and one user per provider account, so an email links to one
     Savely user only. The email itself stays with the provider: Savely keeps
@@ -413,7 +413,7 @@ class WebIdentity(Base):
 
 
 class PairingRequest(Base):
-    """A request to pair one Instagram account with one verified email (decision record 0021).
+    """A request to pair one Instagram account with one verified email (decision record 0023).
 
     It belongs to no Savely user until it is linked, so it has no `user_id`: the
     website opens it for the auth provider's account, and a sender claims it by
@@ -458,7 +458,7 @@ class PairingRequest(Base):
 
 
 class ProviderAccountDeletion(Base):
-    """An auth provider's account that Savely still has to delete there (decision record 0021).
+    """An auth provider's account that Savely still has to delete there (decision record 0023).
 
     Only the provider's id for the account is kept, never an email. A row is
     written in the same transaction as "delete my data" (`erased`, due at

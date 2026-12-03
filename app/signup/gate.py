@@ -1,4 +1,4 @@
-"""The signup gate: the first stop of every message, before ingestion (decision record 0021).
+"""The signup gate: the first stop of every message, before ingestion (decision record 0023).
 
 It reads each message in this order:
 

@@ -5,7 +5,7 @@ saved) or a `ChatMessage` (something the user wrote to the bot). Everything
 after the adapter works on these two objects and knows nothing about the
 platform's own payloads.
 
-Before either is built, the signup gate (decision record 0021) reads each
+Before either is built, the signup gate (decision record 0023) reads each
 message as a `SenderMessage`: it knows only the sender's platform id, because
 the sender may not be a Savely user yet.
 """

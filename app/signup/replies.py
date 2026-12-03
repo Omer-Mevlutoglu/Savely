@@ -1,6 +1,6 @@
 """What the bot says to a sender during signup, and the payloads of its buttons.
 
-The wording is fixed English for v1 (decision record 0021, point 8) and needs no
+The wording is fixed English for v1 (decision record 0023, point 8) and needs no
 model call. Each text names the signup website by `SIGNUP_BASE_URL`, so moving
 the website changes only that setting.
 

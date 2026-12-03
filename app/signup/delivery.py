@@ -4,7 +4,7 @@ Most replies are fixed text. The Instagram confirmation also needs the pairing
 request: its masked email goes into the text, and the sender's username is
 looked up and kept on the request first, for the website's confirmation. A
 failed lookup leaves the username empty and does not stop the reply; the
-website asks the user to try again (decision record 0021, point 9).
+website asks the user to try again (decision record 0023, point 9).
 
 A message that cannot be sent is logged and not retried: Meta may have
 received it, and a retry could send it twice.

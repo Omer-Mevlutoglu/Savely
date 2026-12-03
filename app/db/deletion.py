@@ -9,7 +9,7 @@ the first one to finish and finds no user, so the counts are lowered only once.
 Ingestion locks the same row while it handles a message, so no message of the
 user is half-stored while the user is deleted.
 
-Pairing requests (decision record 0021) have no `user_id`, so the foreign keys
+Pairing requests (decision record 0023) have no `user_id`, so the foreign keys
 don't reach them: the ones claimed by the user's platform accounts are deleted
 here, before the accounts go.
 
@@ -22,7 +22,7 @@ The user's account at the auth provider (their web identity) can't be deleted
 in the same transaction, so its id is written to `provider_account_deletion`
 with the rows' deletion. Once that is committed, `UserDataEraser` asks
 `ProviderAccountDeleter` to delete it at the provider right away; if that
-fails, the signup cleanup retries it (decision record 0021, point 10).
+fails, the signup cleanup retries it (decision record 0023, point 10).
 
 `UserDataEraser` is the one place that erases a user everywhere: every store
 outside Postgres, in order, then the rows. The chat worker builds it with

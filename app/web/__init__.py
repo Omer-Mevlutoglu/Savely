@@ -1,1 +1,1 @@
-"""The web pages Savely serves itself: the signup website (decision record 0021)."""
+"""The web pages Savely serves itself: the signup website (decision record 0023)."""

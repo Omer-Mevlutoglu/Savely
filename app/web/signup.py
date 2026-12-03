@@ -1,4 +1,4 @@
-"""The signup website's pages, under `/signup` (decision record 0021, point 7).
+"""The signup website's pages, under `/signup` (decision record 0023, point 7).
 
 | Page | What it does |
 |---|---|

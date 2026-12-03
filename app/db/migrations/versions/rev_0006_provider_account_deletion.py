@@ -3,7 +3,7 @@
 Revision: 0006
 Revises: 0005
 
-Decision record 0021, point 10. "Delete my data" and the signup cleanup write
+Decision record 0023, point 10. "Delete my data" and the signup cleanup write
 one `provider_account_deletion` row per provider account to delete, holding
 only the provider's id for it. The signup cleanup deletes the account at the
 provider, then the row, and retries on the next run if the provider failed.

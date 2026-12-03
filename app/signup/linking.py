@@ -1,6 +1,6 @@
 """The link: one transaction that joins an Instagram account to a verified email.
 
-It runs once both confirmations are recorded (decision record 0021, point 5),
+It runs once both confirmations are recorded (decision record 0023, point 5),
 on whichever side confirmed second: the Instagram tap or the website's button.
 The caller has locked the pairing request and checked that it is claimed and
 not expired. The link then:

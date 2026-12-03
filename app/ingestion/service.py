@@ -120,7 +120,7 @@ class IngestionService:
     async def find_user(self, platform: Platform, platform_user_id: str) -> uuid.UUID | None:
         """Return our user for a platform account, without creating one.
 
-        While signup is required (decision record 0021), only a finished signup
+        While signup is required (decision record 0023), only a finished signup
         creates a user, so a message whose account is gone, e.g. deleted a
         moment after the signup gate let the message through, finds none.
 

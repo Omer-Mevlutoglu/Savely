@@ -3,7 +3,7 @@
 Revision: 0005
 Revises: 0004
 
-Decision record 0021. A link between an Instagram account and a verified email
+Decision record 0023. A link between an Instagram account and a verified email
 writes one `web_identity` row: one per user, and one user per provider account.
 The email stays with the provider; only the provider's id for the account is
 kept. The row is deleted with its user.

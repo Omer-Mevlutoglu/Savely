@@ -2,7 +2,7 @@
 
 `POST /webhooks/instagram` does only quick work: it checks the signature, passes
 each message through the signup gate (`app/signup/gate.py`, decision record
-0021), stores the share or routes the text, queues a job and answers. Meta
+0023), stores the share or routes the text, queues a job and answers. Meta
 delivers a webhook again when the answer is slow or not a 200, so the heavy
 work runs in the jobs. A message the gate handles never reaches ingestion.
 

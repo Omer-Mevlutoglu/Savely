@@ -1,4 +1,4 @@
-"""Settings of signup and account linking (decision record 0021)."""
+"""Settings of signup and account linking (decision record 0023)."""
 
 from functools import lru_cache
 from typing import Annotated, Final

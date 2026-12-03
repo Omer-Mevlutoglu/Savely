@@ -1,6 +1,6 @@
 """The interface every auth provider implements, and the errors it raises.
 
-The signup website (decision record 0021) needs four things from a provider:
+The signup website (decision record 0023) needs four things from a provider:
 send a one-time code to an email, accept the code and open a session, check a
 session on every request that changes something, and end a session. Only
 `app/auth/` talks to a provider; everything else uses this interface, and tests

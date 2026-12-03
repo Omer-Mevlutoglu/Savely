@@ -1,4 +1,4 @@
-"""What the signup website does, behind its pages (decision record 0021, points 1 and 7).
+"""What the signup website does, behind its pages (decision record 0023, points 1 and 7).
 
 The pages in `app/web/` handle HTTP, cookies and forms; this service does the
 work. A browser signs in with an emailed code, gets a pairing code to send from

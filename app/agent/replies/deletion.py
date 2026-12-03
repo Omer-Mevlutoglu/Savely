@@ -46,7 +46,7 @@ WARNING_SIGN: Final = "⚠️"
 MINUTES_PLACEHOLDER: Final = "minutes"
 BUTTON_PLACEHOLDER: Final = "button"
 _CONFIRM_PLACEHOLDERS: Final = frozenset({MINUTES_PLACEHOLDER, BUTTON_PLACEHOLDER})
-# Fixed English for v1, like signup's replies (decision record 0021, point 10).
+# Fixed English for v1, like signup's replies (decision record 0023, point 10).
 PROVIDER_DELETION_PENDING_TEXT: Final = (
     "One step is still running: your sign-in email will be removed from our login "
     "service automatically, usually within a few minutes."

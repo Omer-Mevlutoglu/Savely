@@ -436,7 +436,7 @@ async with httpx.AsyncClient() as http_client:
 
 ## Signup gate
 
-Every Instagram message goes through the signup gate ([`app/signup/gate.py`](../app/signup/gate.py), decision record [0021](decisions/0021-signup-and-instagram-linking.md)) before ingestion. The [signup website](#signup-website) verifies the email, hands out pairing codes and takes the website's confirmation.
+Every Instagram message goes through the signup gate ([`app/signup/gate.py`](../app/signup/gate.py), decision record [0023](decisions/0023-signup-and-instagram-linking.md)) before ingestion. The [signup website](#signup-website) verifies the email, hands out pairing codes and takes the website's confirmation.
 
 | Message | What happens | Reply |
 |---|---|---|
@@ -455,7 +455,7 @@ Every Instagram message goes through the signup gate ([`app/signup/gate.py`](../
 
 ## Signup cleanup
 
-The chat worker runs the signup cleanup ([`app/signup/cleanup.py`](../app/signup/cleanup.py), decision record [0021](decisions/0021-signup-and-instagram-linking.md) point 10) as an arq cron every `SIGNUP_CLEANUP_INTERVAL_SECONDS`. Each run:
+The chat worker runs the signup cleanup ([`app/signup/cleanup.py`](../app/signup/cleanup.py), decision record [0023](decisions/0023-signup-and-instagram-linking.md) point 10) as an arq cron every `SIGNUP_CLEANUP_INTERVAL_SECONDS`. Each run:
 
 1. Deletes up to `SIGNUP_CLEANUP_BATCH_SIZE` pairing requests that expired more than `WEB_SESSION_MINUTES` ago, whatever their status. When a deleted request's Stytch user never linked, it is recorded in `provider_account_deletion`, due `UNLINKED_WEB_ACCOUNT_TTL_SECONDS` after its latest request was opened.
 2. Deletes up to `SIGNUP_CLEANUP_BATCH_SIZE` due Stytch users (`DELETE /v1/users/{user_id}`, which also ends their sessions), then their rows. A never-linked user that linked in the meantime is kept; a user recorded by "delete my data" is always deleted. One that still has a pairing request waits until the request is cleaned up. If Stytch fails, the row stays with `failed_attempts` raised by one, and the run stops deleting until the next one.

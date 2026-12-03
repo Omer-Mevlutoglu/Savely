@@ -1,4 +1,4 @@
-"""Settings of the auth provider's client in `app/auth/` (decision record 0021, point 4)."""
+"""Settings of the auth provider's client in `app/auth/` (decision record 0023, point 4)."""
 
 from functools import lru_cache
 from typing import Annotated, Final

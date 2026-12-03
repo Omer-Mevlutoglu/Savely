@@ -15,7 +15,7 @@ up to `CHAT_MAX_TRIES` runs; the last one sends the error message instead.
 `CHAT_RUN_DEADLINE_SECONDS` bounds the preparation of each try, and arq's own
 `CHAT_JOB_TIMEOUT_SECONDS` is only a backstop.
 
-It also runs the signup gate's `send_signup_reply` jobs (decision record 0021),
+It also runs the signup gate's `send_signup_reply` jobs (decision record 0023),
 which send a fixed reply to a sender who may have no Savely account yet. They
 read `AuthSettings` too.
 
