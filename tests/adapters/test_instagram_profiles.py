@@ -3,7 +3,7 @@
 import httpx
 import pytest
 
-from app.signup.profiles import InstagramProfiles, ProfileLookupError
+from app.adapters.instagram_profiles import InstagramProfiles, ProfileLookupError
 from tests.agent.support import ACCESS_TOKEN, GRAPH_API_URL, messenger_settings
 
 SENDER_ID = "1000000000000001"

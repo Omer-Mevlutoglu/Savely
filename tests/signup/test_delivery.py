@@ -8,6 +8,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.adapters.instagram_profiles import ProfileLookupError
 from app.agent.replies.messenger import (
     MessengerDeliveryUnknownError,
     OutgoingMessage,
@@ -16,7 +17,6 @@ from app.agent.replies.messenger import (
 )
 from app.db.models import PairingRequest, PairingStatus
 from app.signup.delivery import DeliveryOutcome, SignupReplySender
-from app.signup.profiles import ProfileLookupError
 from app.signup.replies import SignupAnswer, SignupReplies, SignupReply, read_signup_tap
 from tests.signup.support import (
     CODE_LIFETIME,

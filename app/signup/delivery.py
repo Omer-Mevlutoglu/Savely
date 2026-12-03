@@ -25,8 +25,8 @@ from typing import Protocol
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.adapters.base import Platform
+from app.adapters.instagram_profiles import ProfileLookupError
 from app.agent.replies.messenger import MessengerError, OutgoingMessage, SendResult, SendStatus
-from app.signup.profiles import ProfileLookupError
 from app.signup.replies import SignupReplies, SignupReply
 from app.signup.repository import find_masked_email, is_linked, record_claimed_handle
 
@@ -71,7 +71,7 @@ class Messenger(Protocol):
 
 
 class Profiles(Protocol):
-    """Looks up usernames; `app.signup.profiles.InstagramProfiles` in production."""
+    """Looks up usernames; `app.adapters.instagram_profiles.InstagramProfiles` in production."""
 
     async def username(self, sender_id: str) -> str | None:
         """Return a sender's username, or `None` when there is none.

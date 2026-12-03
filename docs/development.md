@@ -1130,6 +1130,7 @@ app/
   adapters/
     base.py           # CaptureEvent, ChatMessage and SenderMessage: what every adapter outputs
     instagram.py      # signature check, webhook parsing → CaptureEvent / ChatMessage / SenderMessage
+    instagram_profiles.py # a sender's username, from Meta's User Profile API (for signup)
   api/
     webhooks.py       # GET and POST /webhooks/instagram
   auth/               # the auth provider (Stytch): email codes and sessions, behind one interface
@@ -1148,10 +1149,9 @@ app/
     linking.py        # the link transaction, once both sides confirmed
     website.py        # what the website's pages do: sign-in, codes, confirmation
     masking.py        # masks the email for the Instagram confirmation
-    state.py          # Redis keys: reminder limit, wrong-code count, codes per email
+    state.py          # Redis keys: reminder limit, wrong-code count, queued replies, codes per email
     replies.py        # fixed English replies and the confirmation buttons' payloads
     delivery.py       # the send_signup_reply job's work
-    profiles.py       # the sender's username, from Meta's User Profile API
     erasure.py        # erases signup's Redis keys for "delete my data"
     cleanup.py        # the signup cleanup: old pairing requests, Stytch users to delete
   ingestion/

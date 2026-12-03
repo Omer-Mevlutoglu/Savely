@@ -453,6 +453,7 @@ Savely/
     adapters/
       base.py               # CaptureEvent, ChatMessage, and SenderMessage for the signup gate
       instagram.py          # signature check, webhook parsing → CaptureEvent / ChatMessage
+      instagram_profiles.py # a sender's username, from Meta's User Profile API (for signup)
     api/
       webhooks.py           # Meta's handshake and the Instagram `messages` webhook
       imports.py
@@ -475,7 +476,6 @@ Savely/
       state.py              # Redis keys: reminder limit, wrong-code count, queued replies, codes per email
       replies.py            # the fixed English replies and the confirmation buttons' payloads
       delivery.py           # the `send_signup_reply` job's work, in the chat worker
-      profiles.py           # the sender's username, from Meta's User Profile API
       erasure.py            # erases signup's Redis keys for "delete my data"
       cleanup.py            # the signup cleanup: old pairing requests, Stytch users to delete
     ingestion/

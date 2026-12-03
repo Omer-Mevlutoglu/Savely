@@ -1,4 +1,4 @@
-"""Looks up a sender's Instagram username, for the website (decision record 0023, point 9).
+"""Looks up a sender's Instagram username, for the signup website (decision record 0023, point 9).
 
 It uses Meta's official User Profile API for messaging,
 `GET <graph api>/<IGSID>?fields=username`, with the bot's access token in a

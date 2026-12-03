@@ -60,6 +60,7 @@ from pydantic import TypeAdapter
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from app.adapters.base import Platform
+from app.adapters.instagram_profiles import InstagramProfiles
 from app.agent.agent import ResponseAgent
 from app.agent.chat import ChatPayloads, ChatResponder, RetryLaterError
 from app.agent.deletion_requests import RedisDeletionRequests
@@ -109,7 +110,6 @@ from app.pipeline.worker import sweep_schedule
 from app.signup.cleanup import ProviderAccountDeletions, SignupCleanup
 from app.signup.delivery import SignupReplySender
 from app.signup.erasure import SignupDataEraser
-from app.signup.profiles import InstagramProfiles
 from app.signup.replies import SignupReplies, SignupReply
 from app.signup.state import SignupState
 from app.types.registry import CONTENT_TYPES
