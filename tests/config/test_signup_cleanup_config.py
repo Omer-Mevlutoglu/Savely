@@ -10,7 +10,6 @@ ENV_EXAMPLE_PATH = Path(__file__).resolve().parents[2] / ".env.example"
 CLEANUP_ENVIRONMENT = {
     "SIGNUP_CLEANUP_INTERVAL_SECONDS": "300",
     "SIGNUP_CLEANUP_BATCH_SIZE": "100",
-    "UNLINKED_WEB_ACCOUNT_TTL_SECONDS": "604800",
 }
 
 
@@ -32,7 +31,6 @@ def test_cleanup_settings_are_read_from_environment_variables(
 
     assert settings.signup_cleanup_interval_seconds == 300
     assert settings.signup_cleanup_batch_size == 100
-    assert settings.unlinked_web_account_ttl_seconds == 604800
 
 
 @pytest.mark.parametrize("missing_variable", sorted(CLEANUP_ENVIRONMENT))
@@ -83,4 +81,4 @@ def test_the_example_environment_holds_valid_cleanup_settings(
     for name in CLEANUP_ENVIRONMENT:
         monkeypatch.setenv(name, example[name])
 
-    assert load_from_environment_only().unlinked_web_account_ttl_seconds == 604800
+    assert load_from_environment_only().signup_cleanup_batch_size == 100

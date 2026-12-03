@@ -246,8 +246,9 @@ def build_signup_cleanup(
     Args:
         sessions: Opens a database session.
         deletions: Deletes recorded accounts at the auth provider.
-        auth_settings: For `WEB_SESSION_MINUTES`, how long an expired request is kept.
-        cleanup_settings: The batch size and how long unlinked accounts are kept.
+        auth_settings: How long an expired request (`WEB_SESSION_MINUTES`) and
+            an unlinked account are kept.
+        cleanup_settings: The batch size.
 
     Returns:
         The cleanup.
@@ -257,7 +258,7 @@ def build_signup_cleanup(
         deletions,
         batch_size=cleanup_settings.signup_cleanup_batch_size,
         request_retention=timedelta(minutes=auth_settings.web_session_minutes),
-        unlinked_account_ttl=timedelta(seconds=cleanup_settings.unlinked_web_account_ttl_seconds),
+        unlinked_account_ttl=timedelta(seconds=auth_settings.unlinked_web_account_ttl_seconds),
     )
 
 

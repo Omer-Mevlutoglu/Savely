@@ -11,6 +11,7 @@ under a job id made from the request, so a repeated press sends one message.
 """
 
 import logging
+import secrets
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -23,6 +24,7 @@ from app.auth.base import (
     AuthProvider,
     AuthProviderError,
     EmailCodeSent,
+    RateLimitedError,
     SessionInvalidError,
     SignedIn,
     VerifiedSession,
@@ -33,6 +35,7 @@ from app.ingestion.jobs import SEND_SIGNUP_REPLY_JOB, JobQueue, signup_reply_job
 from app.signup.cleanup import ErasureState, ProviderAccountDeletions
 from app.signup.codes import (
     browser_session_digest,
+    email_digest,
     format_pairing_code,
     generate_pairing_code,
     pairing_code_digest,
@@ -121,6 +124,10 @@ class AccountDeletionPendingError(AuthProviderError):
     """The account was erased by "delete my data", and the provider hasn't deleted it yet."""
 
 
+class TooManyEmailCodesError(RateLimitedError):
+    """Savely's own hourly limit on emailed codes was reached; the provider was not called."""
+
+
 class SignupWebsite:
     """Signs browsers in, hands out pairing codes and takes the website's confirmation."""
 
@@ -138,11 +145,12 @@ class SignupWebsite:
 
         Args:
             session_factory: Opens the database sessions.
-            state: Counts the codes handed out per email, in Redis.
+            state: Counts the codes emailed and handed out, in Redis.
             job_queue: Where the bot's "linked" message is queued.
             provider: Sends email codes and verifies sessions.
-            deletions: Finishes a "delete my data" that is still waiting on
-                the provider, before the website uses that account again.
+            deletions: Records new provider accounts for deletion, and
+                finishes a "delete my data" that is still waiting on the
+                provider before the website uses that account again.
             settings: Code length, lifetimes and limits.
             clock: Returns the current time in UTC; tests pass a fixed one.
         """
@@ -155,31 +163,56 @@ class SignupWebsite:
         self._clock = clock
 
     async def send_email_code(self, email: str) -> EmailCodeSent:
-        """Email a sign-in code.
+        """Email a sign-in code, within the hourly limits.
 
         Args:
             email: The address the user typed.
 
-        If the email's account was erased by "delete my data" and is still
-        waiting to be deleted at the provider, it is deleted first, so the
-        code signs in to a new account.
+        Sending a code creates the account at the provider, so the account
+        is recorded for deletion `UNLINKED_WEB_ACCOUNT_TTL_SECONDS` from now,
+        unless it is linked by then. If the email's account was erased by
+        "delete my data" and is still waiting to be deleted at the provider,
+        it is deleted first, so the code signs in to a new account.
 
         Returns:
             What is needed to check the code.
 
         Raises:
+            TooManyEmailCodesError: If the address, or the website in all, got
+                too many codes within the last hour; nothing was sent.
             AccountDeletionPendingError: If the erased account could not be
                 deleted at the provider yet.
             app.auth.base.AuthProviderError: If the provider refused or failed.
+            redis.exceptions.RedisError: If Redis cannot be reached.
+            sqlalchemy.exc.SQLAlchemyError: If the database cannot be reached.
         """
+        await self._take_email_code_slots(email)
         sent = await self._provider.send_email_code(email)
         erasure = await self._deletions.finish_erasure(sent.provider_user_id)
         if erasure is ErasureState.PENDING:
             raise AccountDeletionPendingError
         if erasure is ErasureState.DELETED_NOW:
             # The first code belongs to the account just deleted; this one creates a new account.
-            return await self._provider.send_email_code(email)
+            sent = await self._provider.send_email_code(email)
+        delete_after = self._clock() + timedelta(
+            seconds=self._settings.unlinked_web_account_ttl_seconds
+        )
+        await self._deletions.remember_unlinked(sent.provider_user_id, delete_after)
         return sent
+
+    async def _take_email_code_slots(self, email: str) -> None:
+        now = self._clock()
+        attempt_id = secrets.token_hex(16)
+        if not await self._state.take_email_code_slot(
+            email_digest(email), attempt_id, now, self._settings.signup_max_email_codes_per_hour
+        ):
+            logger.info("signup_email_code_limited", extra={"limit": "per_email"})
+            raise TooManyEmailCodesError
+        if not await self._state.take_total_email_code_slot(
+            attempt_id, now, self._settings.signup_max_email_codes_total_per_hour
+        ):
+            logger.warning("signup_email_code_limited", extra={"limit": "total"})
+            raise TooManyEmailCodesError
 
     async def sign_in(self, method_id: str, code: str) -> SignedIn:
         """Check the emailed code and open a session for `WEB_SESSION_MINUTES`.

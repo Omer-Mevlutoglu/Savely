@@ -47,6 +47,10 @@ TEST_PAIRING_MAX_FAILED_CLAIMS_PER_HOUR = 3
 TEST_SIGNUP_REMINDER_INTERVAL_SECONDS = 3600
 TEST_PAIRING_MAX_CODES_PER_HOUR = 3
 TEST_WEB_SESSION_MINUTES = 30
+TEST_SIGNUP_MAX_EMAIL_CODES_PER_HOUR = 3
+# High, because the website-wide count is shared by every test in a run.
+TEST_SIGNUP_MAX_EMAIL_CODES_TOTAL_PER_HOUR = 100000
+TEST_UNLINKED_WEB_ACCOUNT_TTL_SECONDS = 604800
 TEST_SIGNUP_STATUS_REFRESH_SECONDS = 5
 TEST_INSTAGRAM_BOT_USERNAME = "savely.test.bot"
 TEST_AUTH_PROVIDER_API_URL = "https://auth-provider.example.test"
@@ -103,6 +107,9 @@ def make_auth_settings() -> AuthSettings:
         signup_reminder_interval_seconds=TEST_SIGNUP_REMINDER_INTERVAL_SECONDS,
         pairing_max_codes_per_hour=TEST_PAIRING_MAX_CODES_PER_HOUR,
         web_session_minutes=TEST_WEB_SESSION_MINUTES,
+        signup_max_email_codes_per_hour=TEST_SIGNUP_MAX_EMAIL_CODES_PER_HOUR,
+        signup_max_email_codes_total_per_hour=TEST_SIGNUP_MAX_EMAIL_CODES_TOTAL_PER_HOUR,
+        unlinked_web_account_ttl_seconds=TEST_UNLINKED_WEB_ACCOUNT_TTL_SECONDS,
         signup_status_refresh_seconds=TEST_SIGNUP_STATUS_REFRESH_SECONDS,
         instagram_bot_username=TEST_INSTAGRAM_BOT_USERNAME,
     )

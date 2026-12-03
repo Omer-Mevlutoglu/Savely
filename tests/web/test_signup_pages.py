@@ -45,7 +45,11 @@ from app.signup.repository import record_claimed_handle
 from app.signup.state import SignupState
 from app.signup.website import SignupWebsite
 from app.web.signup import CSRF_COOKIE, SESSION_COOKIE, create_signup_router
-from tests.conftest import TEST_PAIRING_MAX_CODES_PER_HOUR, make_auth_settings
+from tests.conftest import (
+    TEST_PAIRING_MAX_CODES_PER_HOUR,
+    TEST_SIGNUP_MAX_EMAIL_CODES_PER_HOUR,
+    make_auth_settings,
+)
 from tests.db_factories import reel_saved_by
 from tests.signup.support import (
     NOW,
@@ -482,7 +486,8 @@ async def test_a_provider_failure_shows_an_error_page(
 async def erasure_waits_at_the_provider(signup: Signup, email: str) -> str:
     provider_user_id = (await signup.provider.send_email_code(email)).provider_user_id
     async with signup.session_factory.begin() as session:
-        session.add(
+        # The website may have recorded the account as never linked already.
+        await session.merge(
             ProviderAccountDeletion(
                 provider=signup.provider.name,
                 provider_user_id=provider_user_id,
@@ -612,3 +617,18 @@ async def test_no_email_code_or_token_is_logged(
     logged = "\n".join(f"{record.getMessage()} {record.__dict__}" for record in caplog.records)
     for secret in (email, code, code.replace("-", ""), token, FAKE_EMAIL_CODE, sender_id):
         assert secret not in logged
+
+
+async def test_an_address_past_its_hourly_codes_gets_too_many_attempts(signup: Signup) -> None:
+    browser = signup.browser()
+    email = new_email()
+    await browser.open("/signup")
+    for _ in range(TEST_SIGNUP_MAX_EMAIL_CODES_PER_HOUR):
+        await browser.submit("/signup/email", email=email)
+        await browser.open("/signup")
+
+    response = await browser.submit("/signup/email", email=email)
+
+    assert response.status_code == 429
+    assert "Too many attempts" in response.text
+    assert signup.provider.sent_emails == [email] * TEST_SIGNUP_MAX_EMAIL_CODES_PER_HOUR

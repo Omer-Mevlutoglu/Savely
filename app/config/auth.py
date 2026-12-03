@@ -55,6 +55,15 @@ class AuthSettings(BaseSettings):
             reloads itself to show the latest state (`SIGNUP_STATUS_REFRESH_SECONDS`).
         instagram_bot_username: The bot's Instagram username, without "@", for
             the website's "Open Instagram chat" link (`INSTAGRAM_BOT_USERNAME`).
+        signup_max_email_codes_per_hour: How many sign-in codes may be emailed
+            to one address within an hour (`SIGNUP_MAX_EMAIL_CODES_PER_HOUR`).
+        signup_max_email_codes_total_per_hour: How many sign-in codes the
+            website may email in all within an hour, a ceiling on what a flood
+            of addresses can cost at the provider
+            (`SIGNUP_MAX_EMAIL_CODES_TOTAL_PER_HOUR`).
+        unlinked_web_account_ttl_seconds: How long an auth provider account
+            that never finished a link is kept, counted from its last email
+            code or pairing request (`UNLINKED_WEB_ACCOUNT_TTL_SECONDS`).
     """
 
     model_config = SettingsConfigDict(
@@ -73,6 +82,9 @@ class AuthSettings(BaseSettings):
     web_session_minutes: int = Field(ge=MIN_WEB_SESSION_MINUTES, le=MAX_WEB_SESSION_MINUTES)
     signup_status_refresh_seconds: int = Field(gt=0)
     instagram_bot_username: InstagramUsername
+    signup_max_email_codes_per_hour: int = Field(ge=1)
+    signup_max_email_codes_total_per_hour: int = Field(ge=1)
+    unlinked_web_account_ttl_seconds: int = Field(gt=0)
 
 
 @lru_cache

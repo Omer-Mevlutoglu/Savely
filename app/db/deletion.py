@@ -11,7 +11,10 @@ user is half-stored while the user is deleted.
 
 Pairing requests (decision record 0023) have no `user_id`, so the foreign keys
 don't reach them: the ones claimed by the user's platform accounts are deleted
-here, before the accounts go.
+here, before the accounts go. A claimed request may have been opened by
+someone else's email that never linked; its provider account is recorded as
+`never_linked` first, so the signup cleanup still finds it once the request
+is gone.
 
 What the user left outside Postgres (ingestion's job payloads and receipts in
 Redis, a pending deletion request, short-term memory, the signup gate's
@@ -117,6 +120,11 @@ class ProviderAccount:
 
 class ProviderAccountDeleter(Protocol):
     """Deletes accounts at the auth provider whose deletion is recorded and committed."""
+
+    @property
+    def provider_name(self) -> str:
+        """The name of the provider whose accounts this deletes."""
+        ...
 
     async def delete_accounts_now(self, accounts: Sequence[ProviderAccount]) -> bool:
         """Try to delete the accounts now; what fails stays recorded for a later retry.
@@ -242,6 +250,36 @@ async def _provider_accounts_of(session: AsyncSession, user_id: uuid.UUID) -> li
     return [ProviderAccount(*row) for row in (await session.execute(statement)).all()]
 
 
+def _record_claimed_requests_accounts(user_id: uuid.UUID, provider: str) -> Insert:
+    """Record the unlinked provider accounts behind requests the user claimed.
+
+    They are due at once; the signup cleanup still keeps one that is linked by
+    then and waits while it has other requests. An existing row keeps its own
+    deadline and reason.
+    """
+    claimant = tuple_(PairingRequest.claimed_platform, PairingRequest.claimed_platform_user_id)
+    user_accounts = select(PlatformAccount.platform, PlatformAccount.platform_user_id).where(
+        PlatformAccount.user_id == user_id
+    )
+    linked = select(WebIdentity.provider_user_id).where(WebIdentity.provider == provider)
+    unlinked = (
+        select(
+            literal(provider),
+            PairingRequest.provider_user_id,
+            literal(ProviderDeletionReason.NEVER_LINKED.value),
+            func.now(),
+        )
+        .where(claimant.in_(user_accounts), PairingRequest.provider_user_id.not_in(linked))
+        .distinct()
+    )
+    statement = insert(ProviderAccountDeletion).from_select(
+        ["provider", "provider_user_id", "reason", "delete_after"], unlinked
+    )
+    return statement.on_conflict_do_nothing(
+        index_elements=[ProviderAccountDeletion.provider, ProviderAccountDeletion.provider_user_id]
+    )
+
+
 def _delete_claimed_pairing_requests(user_id: uuid.UUID) -> Delete:
     user_accounts = select(PlatformAccount.platform, PlatformAccount.platform_user_id).where(
         PlatformAccount.user_id == user_id
@@ -337,6 +375,12 @@ class UserDataEraser:
             if deadline is not None and now() >= deadline:
                 raise ErasureDeadlinePassedError("the deletion deadline passed")
             provider_accounts = await _provider_accounts_of(session, user_id)
+            if self._provider_accounts is not None:
+                await session.execute(
+                    _record_claimed_requests_accounts(
+                        user_id, self._provider_accounts.provider_name
+                    )
+                )
             deleted_items = await delete_user_data(session, user_id, self)
         if deleted_items is None:
             return None

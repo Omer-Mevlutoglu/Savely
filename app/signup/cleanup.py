@@ -11,8 +11,9 @@ The chat worker runs `SignupCleanup.sweep` as an arq cron every
    deleted request's provider account has no web identity, the account never
    linked: it is recorded for deletion at the provider, due
    `UNLINKED_WEB_ACCOUNT_TTL_SECONDS` after its latest request was opened.
-   Only accounts that reached the pairing code step are known this way;
-   accounts that only verified an email stay at the provider.
+   The website records every account already when it emails a sign-in code
+   (`ProviderAccountDeletions.remember_unlinked`), so an account that only
+   asked for a code is deleted too; this step only moves a deadline later.
 2. **Due provider accounts are deleted at the provider** (Stytch), and then
    their `provider_account_deletion` row (`ProviderAccountDeletions`).
    - An `erased` account ("delete my data") is always deleted: its row stays
@@ -173,6 +174,27 @@ class ProviderAccountDeletions:
         await self.delete_accounts(accounts, report)
         logger.info("provider_accounts_deleted", extra=report.as_log())
         return report.accounts_deleted == len(accounts)
+
+    async def remember_unlinked(self, provider_user_id: str, delete_after: datetime) -> None:
+        """Record an account the website just emailed a code for, unless it is linked.
+
+        It is deleted at the provider once due, unless it is linked by then. A
+        later code moves the deadline later; a "delete my data" row is never
+        changed.
+
+        Args:
+            provider_user_id: The provider's id of the account.
+            delete_after: When it may be deleted if it never links.
+
+        Raises:
+            sqlalchemy.exc.SQLAlchemyError: If the database cannot be reached.
+        """
+        async with self._sessions.begin() as session:
+            if await email_is_linked(session, self._provider.name, provider_user_id):
+                return
+            await session.execute(
+                record_never_linked(self._provider.name, provider_user_id, delete_after)
+            )
 
     async def finish_erasure(self, provider_user_id: str) -> ErasureState:
         """Make sure an account the website is about to use isn't waiting for "delete my data".
@@ -359,31 +381,42 @@ class SignupCleanup:
             for provider_user_id, created_at in latest_request.items():
                 if not await email_is_linked(session, self._provider_name, provider_user_id):
                     delete_after = created_at + self._unlinked_account_ttl
-                    await session.execute(self._record_never_linked(provider_user_id, delete_after))
+                    await session.execute(
+                        record_never_linked(self._provider_name, provider_user_id, delete_after)
+                    )
             removed = [request_id for request_id, _, _ in rows]
             await session.execute(delete(PairingRequest).where(PairingRequest.id.in_(removed)))
         return len(removed)
 
-    def _record_never_linked(self, provider_user_id: str, delete_after: datetime) -> Insert:
-        statement = insert(ProviderAccountDeletion).values(
-            provider=self._provider_name,
-            provider_user_id=provider_user_id,
-            reason=ProviderDeletionReason.NEVER_LINKED.value,
-            delete_after=delete_after,
-        )
-        # A later request moves the deadline later; a "delete my data" row stays due.
-        return statement.on_conflict_do_update(
-            index_elements=[
-                ProviderAccountDeletion.provider,
-                ProviderAccountDeletion.provider_user_id,
-            ],
-            set_={
-                "delete_after": func.greatest(
-                    ProviderAccountDeletion.delete_after, statement.excluded.delete_after
-                )
-            },
-            where=ProviderAccountDeletion.reason == ProviderDeletionReason.NEVER_LINKED.value,
-        )
+
+def record_never_linked(provider: str, provider_user_id: str, delete_after: datetime) -> Insert:
+    """Build the statement that records a never-linked account for deletion.
+
+    Args:
+        provider: The auth provider's name.
+        provider_user_id: The provider's id of the account.
+        delete_after: When it may be deleted.
+
+    Returns:
+        An insert that moves an existing `never_linked` deadline later, and
+        leaves an `erased` row as it is.
+    """
+    statement = insert(ProviderAccountDeletion).values(
+        provider=provider,
+        provider_user_id=provider_user_id,
+        reason=ProviderDeletionReason.NEVER_LINKED.value,
+        delete_after=delete_after,
+    )
+    # A later code or request moves the deadline later; a "delete my data" row stays due.
+    return statement.on_conflict_do_update(
+        index_elements=[ProviderAccountDeletion.provider, ProviderAccountDeletion.provider_user_id],
+        set_={
+            "delete_after": func.greatest(
+                ProviderAccountDeletion.delete_after, statement.excluded.delete_after
+            )
+        },
+        where=ProviderAccountDeletion.reason == ProviderDeletionReason.NEVER_LINKED.value,
+    )
 
 
 async def _latest_request_expiry(session: AsyncSession, provider_user_id: str) -> datetime | None:

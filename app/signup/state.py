@@ -15,6 +15,12 @@ The website's verified emails are counted the same way, under the auth
 provider's account id, `savely:signup:web:<provider user id>:codes` (sorted
 set): the ids of the pairing requests opened in the last hour.
 
+The sign-in codes the website emails are counted per address, under a SHA-256
+of the lower-cased address, `savely:signup:email:<digest>:email_codes`, and in
+all, `savely:signup:email_codes` (sorted sets of attempt ids). These keys hold
+no email and expire within an hour; the per-address one can't be tied to a
+user, so "delete my data" leaves it to expire.
+
 Nothing else is kept: no message text, no code, no email. Every key expires by
 itself, and "delete my data" deletes them for each of the user's accounts.
 """
@@ -35,10 +41,15 @@ _REPLY_JOBS: Final = "reply_jobs"
 _ALL_KEY_NAMES: Final = (_REMINDER, _FAILED_CLAIMS, _REPLY_JOBS)
 _WEB: Final = "web"
 _CODES: Final = "codes"
+_EMAIL: Final = "email"
+_EMAIL_CODES: Final = "email_codes"
+ALL_EMAIL_CODES_KEY: Final = f"{_KEY_PREFIX}:{_EMAIL_CODES}"
 # Wrong codes are counted over the last hour (`PAIRING_MAX_FAILED_CLAIMS_PER_HOUR`).
 FAILED_CLAIMS_WINDOW: Final = timedelta(seconds=SECONDS_PER_HOUR)
 # So are codes handed out (`PAIRING_MAX_CODES_PER_HOUR`).
 CODES_WINDOW: Final = timedelta(seconds=SECONDS_PER_HOUR)
+# And sign-in codes emailed (`SIGNUP_MAX_EMAIL_CODES_PER_HOUR`, `..._TOTAL_PER_HOUR`).
+EMAIL_CODES_WINDOW: Final = timedelta(seconds=SECONDS_PER_HOUR)
 # arq drops a job that waited this long in the queue, so no reply job outlives it.
 REPLY_JOBS_WINDOW: Final = timedelta(milliseconds=expires_extra_ms)
 
@@ -210,6 +221,65 @@ class SignupState:
             pipeline.expire(key, CODES_WINDOW)
             _, _, count, _ = await pipeline.execute()
         return int(count) <= limit
+
+    async def take_email_code_slot(
+        self, email_digest: str, attempt_id: str, now: datetime, limit: int
+    ) -> bool:
+        """Count one sign-in code for an address, if it is within the hourly limit.
+
+        A refused attempt counts too, so asking again and again does not help.
+
+        Args:
+            email_digest: From `app.signup.codes.email_digest`.
+            attempt_id: A new random id for this attempt.
+            now: The current time.
+            limit: How many codes one address may get within an hour.
+
+        Returns:
+            Whether a code may be emailed to the address.
+
+        Raises:
+            redis.exceptions.RedisError: If Redis cannot be reached.
+        """
+        key = _key(_EMAIL, email_digest, _EMAIL_CODES)
+        count = await self._count_attempt(key, attempt_id, now, EMAIL_CODES_WINDOW)
+        return count <= limit
+
+    async def take_total_email_code_slot(self, attempt_id: str, now: datetime, limit: int) -> bool:
+        """Count one sign-in code against the website's total, if it is within the hourly limit.
+
+        A refused attempt is taken back at once, so the website opens again an
+        hour after the last code it really sent, not after the last attempt.
+
+        Args:
+            attempt_id: A new random id for this attempt.
+            now: The current time.
+            limit: How many codes the website may email within an hour.
+
+        Returns:
+            Whether a code may be emailed.
+
+        Raises:
+            redis.exceptions.RedisError: If Redis cannot be reached.
+        """
+        count = await self._count_attempt(ALL_EMAIL_CODES_KEY, attempt_id, now, EMAIL_CODES_WINDOW)
+        if count <= limit:
+            return True
+        await self._redis.zrem(ALL_EMAIL_CODES_KEY, attempt_id)
+        return False
+
+    async def _count_attempt(
+        self, key: str, attempt_id: str, now: datetime, window: timedelta
+    ) -> int:
+        # Recorded and counted in one transaction, so attempts that arrive
+        # together are all counted and none slips past the limit.
+        async with self._redis.pipeline(transaction=True) as pipeline:
+            pipeline.zremrangebyscore(key, "-inf", (now - window).timestamp())
+            pipeline.zadd(key, {attempt_id: now.timestamp()})
+            pipeline.zcard(key)
+            pipeline.expire(key, window)
+            _, _, count, _ = await pipeline.execute()
+        return int(count)
 
     async def erase_web_account(self, provider_user_id: str) -> None:
         """Delete what is kept about one verified email.

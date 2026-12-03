@@ -108,7 +108,6 @@ def cleanup_settings(**overrides: object) -> SignupCleanupSettings:
     values: dict[str, object] = {
         "signup_cleanup_interval_seconds": 300,
         "signup_cleanup_batch_size": 100,
-        "unlinked_web_account_ttl_seconds": 604800,
     }
     return SignupCleanupSettings(_env_file=None, **{**values, **overrides})  # type: ignore[arg-type]
 

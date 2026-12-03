@@ -82,6 +82,21 @@ def browser_session_digest(session_id: str) -> str:
     return hashlib.sha256(session_id.encode()).hexdigest()
 
 
+def email_digest(email: str) -> str:
+    """Return the digest the website counts an email's sign-in codes under.
+
+    The address is lower-cased first, so different spellings of it share one
+    count. Only this digest is kept, in a Redis key that expires within an hour.
+
+    Args:
+        email: The address as the user typed it.
+
+    Returns:
+        The SHA-256 of the lower-cased address, as hexadecimal text.
+    """
+    return hashlib.sha256(email.strip().lower().encode()).hexdigest()
+
+
 def format_pairing_code(code: str) -> str:
     """Return a code as the website shows it, split in two halves by a dash.
 

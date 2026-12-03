@@ -17,6 +17,9 @@ AUTH_ENVIRONMENT = {
     "WEB_SESSION_MINUTES": "30",
     "SIGNUP_STATUS_REFRESH_SECONDS": "5",
     "INSTAGRAM_BOT_USERNAME": "savely.test_bot",
+    "SIGNUP_MAX_EMAIL_CODES_PER_HOUR": "5",
+    "SIGNUP_MAX_EMAIL_CODES_TOTAL_PER_HOUR": "200",
+    "UNLINKED_WEB_ACCOUNT_TTL_SECONDS": "604800",
 }
 
 
@@ -45,6 +48,9 @@ def test_auth_settings_are_read_from_environment_variables(
     assert settings.web_session_minutes == 30
     assert settings.signup_status_refresh_seconds == 5
     assert settings.instagram_bot_username == "savely.test_bot"
+    assert settings.signup_max_email_codes_per_hour == 5
+    assert settings.signup_max_email_codes_total_per_hour == 200
+    assert settings.unlinked_web_account_ttl_seconds == 604800
 
 
 @pytest.mark.parametrize("missing_variable", sorted(AUTH_ENVIRONMENT))

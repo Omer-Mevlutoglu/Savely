@@ -384,6 +384,8 @@ All configuration comes from environment variables. Locally they live in `.env`,
 | `PAIRING_MAX_FAILED_CLAIMS_PER_HOUR` | API | Wrong codes one sender may send in an hour; `5` in `.env.example` |
 | `SIGNUP_REMINDER_INTERVAL_SECONDS` | API | The least time between two invitations to the same sender; `3600` in `.env.example` |
 | `PAIRING_MAX_CODES_PER_HOUR` | API, chat worker | Pairing codes one verified email may get in an hour; `5` in `.env.example` |
+| `SIGNUP_MAX_EMAIL_CODES_PER_HOUR` | API, chat worker | Sign-in codes the website may email to one address in an hour; `5` in `.env.example` |
+| `SIGNUP_MAX_EMAIL_CODES_TOTAL_PER_HOUR` | API, chat worker | Sign-in codes the website may email in all in an hour, a ceiling on Stytch usage during a flood; `200` in `.env.example` |
 | `WEB_SESSION_MINUTES` | API, chat worker | How long the website's sign-in lasts, 5 to 527040; `30` in `.env.example` |
 | `SIGNUP_STATUS_REFRESH_SECONDS` | API, chat worker | How often a website page that waits for Instagram reloads itself; `5` in `.env.example` |
 | `INSTAGRAM_BOT_USERNAME` | API, chat worker | The bot's Instagram username without "@", for the website's "Open Instagram chat" link (`https://ig.me/m/<username>`) |
@@ -394,7 +396,7 @@ All configuration comes from environment variables. Locally they live in `.env`,
 | `EMAIL_CODE_MINUTES` | API, chat worker | How long an emailed sign-in code works, 1 to 10 (Stytch's limits); `10` in `.env.example` |
 | `SIGNUP_CLEANUP_INTERVAL_SECONDS` | Chat worker | How often the [signup cleanup](#signup-cleanup) runs; a divisor of a minute, or whole minutes that divide an hour. `300` in `.env.example` |
 | `SIGNUP_CLEANUP_BATCH_SIZE` | Chat worker | The most pairing requests, and the most Stytch users, one cleanup run handles; `100` in `.env.example` |
-| `UNLINKED_WEB_ACCOUNT_TTL_SECONDS` | Chat worker | How long a Stytch user that got a pairing code but never linked is kept, counted from its last request; `604800` (7 days) in `.env.example` |
+| `UNLINKED_WEB_ACCOUNT_TTL_SECONDS` | API, chat worker | How long a Stytch user that never linked is kept, counted from its last email code or pairing request; `604800` (7 days) in `.env.example` |
 | `TEST_DATABASE_ADMIN_URL` | Tests only | Postgres server for the database tests (see [Database tests](#database-tests)). Not read by the API |
 | `TEST_REDIS_URL` | Tests only | Redis server for the Redis tests (see [Redis tests](#redis-tests)). Not read by the API |
 | `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | Docker Compose | Credentials and database name for the `db` container |
@@ -452,18 +454,19 @@ Every Instagram message goes through the signup gate ([`app/signup/gate.py`](../
 - **Wrong codes.** A sender may send `PAIRING_MAX_FAILED_CLAIMS_PER_HOUR` codes that match no request in an hour. After that, every code gets "too many wrong codes" without being looked up, until the hour has passed. A repeated webhook counts once.
 - **Replies** are fixed English text ([`app/signup/replies.py`](../app/signup/replies.py)), sent by the chat worker's `send_signup_reply` job within Instagram's 24-hour window. One job per message id, so a webhook delivered twice gets one reply. Before the confirmation, the job looks up the sender's username (`GET <graph api>/<IGSID>?fields=username`, Meta's User Profile API) and keeps it on the request for the website; if that fails, the confirmation is still sent and the username stays empty, and the website asks the user to send the code again.
 - **Redis** holds two keys per sender, `savely:signup:<platform>:<sender id>:reminder|failed_claims`, and one per verified email, `savely:signup:web:<provider user id>:codes`. All expire by themselves; "delete my data" deletes them for each of the user's accounts and their email.
+- **Emailed codes** are limited before Stytch is called: `SIGNUP_MAX_EMAIL_CODES_PER_HOUR` per address, counted under a SHA-256 of the lower-cased address (`savely:signup:email:<digest>:email_codes`), and `SIGNUP_MAX_EMAIL_CODES_TOTAL_PER_HOUR` for the whole website (`savely:signup:email_codes`). Past either, the page says "Too many attempts". Neither key holds an email, and both expire within an hour. There is no per-IP limit yet: behind a tunnel or a hosting proxy the API sees the proxy's address, not the visitor's.
 - **Logs** (`signup_code_claimed`, `signup_code_refused`, `signup_code_issued`, `signup_confirmation_answered`, `signup_confirmed_on_web`, `signup_cancelled_on_web`, `signup_signed_in`, `signup_invitation_queued`, `signup_invitation_skipped`, `signup_reply_not_sent`, `signup_handle_lookup_failed`, `signup_provider_failed`, `auth_provider_request_failed`) hold outcomes only, never a code, a token, a sender id, a username, an email or a message.
 
 ## Signup cleanup
 
 The chat worker runs the signup cleanup ([`app/signup/cleanup.py`](../app/signup/cleanup.py), decision record [0023](decisions/0023-signup-and-instagram-linking.md) point 10) as an arq cron every `SIGNUP_CLEANUP_INTERVAL_SECONDS`. Each run:
 
-1. Deletes up to `SIGNUP_CLEANUP_BATCH_SIZE` pairing requests that expired more than `WEB_SESSION_MINUTES` ago, whatever their status. When a deleted request's Stytch user never linked, it is recorded in `provider_account_deletion`, due `UNLINKED_WEB_ACCOUNT_TTL_SECONDS` after its latest request was opened.
+1. Deletes up to `SIGNUP_CLEANUP_BATCH_SIZE` pairing requests that expired more than `WEB_SESSION_MINUTES` ago, whatever their status. When a deleted request's Stytch user never linked, its deadline in `provider_account_deletion` is moved to `UNLINKED_WEB_ACCOUNT_TTL_SECONDS` after its latest request was opened, if that is later.
 2. Deletes up to `SIGNUP_CLEANUP_BATCH_SIZE` due Stytch users (`DELETE /v1/users/{user_id}`, which also ends their sessions), then their rows. A never-linked user that linked in the meantime is kept; a user recorded by "delete my data" is always deleted. One that still has a pairing request waits until the request is cleaned up. If Stytch fails, the row stays with `failed_attempts` raised by one, and the run stops deleting until the next one.
 
 "Delete my data" records the user's Stytch user in the same table, due at once, and the chat worker tries to delete it at Stytch right after the commit; the cleanup retries it if Stytch was down. The user's data in Savely is gone either way. While the Stytch deletion waits, the bot's "done" message adds that the sign-in email is still being removed, and the website deletes that Stytch user before letting the same email sign in again (or asks the person to try again in a few minutes if Stytch is still down).
 
-Only Stytch users that reached the pairing code step are known to Savely. A Stytch user that verified an email and stopped there stays in the Stytch project; remove those in the Stytch dashboard if needed.
+Every Stytch user is known to Savely: emailing a sign-in code creates it at Stytch, and the website records it right then as `never_linked`, due `UNLINKED_WEB_ACCOUNT_TTL_SECONDS` later (a later code moves the deadline later). So a person who asks for a code and never comes back is deleted at Stytch after 7 days. "Delete my data" also records the Stytch users behind pairing requests the user's Instagram account claimed, if they never linked, because those requests are deleted with the user.
 
 The cleanup logs `signup_cleanup_finished` and `provider_accounts_deleted` with counts only, and `provider_account_deletion_failed` with the error's class name; never an id or an email. To see what waits:
 

@@ -2,7 +2,7 @@
 
 import uuid
 from collections.abc import Sequence
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 from arq.connections import ArqRedis
 from sqlalchemy import select
@@ -14,6 +14,7 @@ from app.db.deletion import UserDataEraser, delete_user_data
 from app.db.models import (
     PairingRequest,
     PairingStatus,
+    PlatformAccount,
     ProviderAccountDeletion,
     ProviderDeletionReason,
     User,
@@ -25,7 +26,7 @@ from app.ingestion.jobs import (
     queue_of,
     signup_reply_job_id,
 )
-from app.signup.cleanup import ProviderAccountDeletions
+from app.signup.cleanup import ProviderAccountDeletions, SignupCleanup
 from app.signup.erasure import SignupDataEraser
 from app.signup.state import SignupState
 from tests.signup.support import (
@@ -266,3 +267,42 @@ async def test_a_user_without_an_email_leaves_nothing_to_delete_at_the_provider(
     assert provider.deleted_users == []
     async with session_factory() as session:
         assert (await session.execute(select(ProviderAccountDeletion))).first() is None
+
+
+async def test_an_unlinked_email_whose_request_the_user_claimed_is_still_deleted_later(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    provider = FakeAuthProvider()
+    user_id, _ = await linked_user_with_email(session_factory, provider)
+    unlinked_email = new_provider_user_id()
+    linked_email = new_provider_user_id()
+    async with session_factory.begin() as session:
+        (sender_id,) = (
+            await session.execute(
+                select(PlatformAccount.platform_user_id).where(PlatformAccount.user_id == user_id)
+            )
+        ).scalars()
+        other_user = await add_linked_account(session, new_sender())
+        await add_web_identity(session, other_user, linked_email, provider=provider.name)
+        for opened_by in (unlinked_email, linked_email):
+            await add_pairing_request(
+                session, new_code(), claimed_by=sender_id, provider_user_id=opened_by
+            )
+    deletions = signup_cleanup(session_factory, provider)
+
+    await UserDataEraser(session_factory, [NothingOutsidePostgres()], deletions).erase(user_id)
+
+    (row,) = await deletions_recorded(session_factory, unlinked_email)
+    assert row.reason == ProviderDeletionReason.NEVER_LINKED
+    assert await deletions_recorded(session_factory, linked_email) == []
+    cleanup = SignupCleanup(
+        session_factory,
+        deletions,
+        batch_size=100,
+        request_retention=timedelta(minutes=30),
+        unlinked_account_ttl=timedelta(days=7),
+        clock=lambda: datetime.now(UTC) + timedelta(minutes=1),
+    )
+    await cleanup.sweep()
+    assert unlinked_email in provider.deleted_users
+    assert linked_email not in provider.deleted_users

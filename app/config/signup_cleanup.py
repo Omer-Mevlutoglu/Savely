@@ -10,7 +10,10 @@ from app.config.base import SECONDS_PER_HOUR, SECONDS_PER_MINUTE
 
 
 class SignupCleanupSettings(BaseSettings):
-    """How often the signup cleanup runs, how much it does per run, and what it keeps.
+    """How often the signup cleanup runs, and how much it does per run.
+
+    How long a never-linked account is kept is `AuthSettings.unlinked_web_account_ttl_seconds`,
+    because the website records accounts too.
 
     Only the chat worker reads these. Values come from environment variables
     with `.env` as a fallback, no field has a default, and a validation error
@@ -23,9 +26,6 @@ class SignupCleanupSettings(BaseSettings):
         signup_cleanup_batch_size: The most pairing requests, and the most
             provider accounts, one run handles (`SIGNUP_CLEANUP_BATCH_SIZE`);
             the next run takes the rest.
-        unlinked_web_account_ttl_seconds: How long an auth provider account
-            that verified an email but never finished a link is kept, counted
-            from its last pairing request (`UNLINKED_WEB_ACCOUNT_TTL_SECONDS`).
     """
 
     model_config = SettingsConfigDict(
@@ -36,7 +36,6 @@ class SignupCleanupSettings(BaseSettings):
 
     signup_cleanup_interval_seconds: int = Field(gt=0)
     signup_cleanup_batch_size: int = Field(gt=0)
-    unlinked_web_account_ttl_seconds: int = Field(gt=0)
 
     @model_validator(mode="after")
     def _the_interval_fits_a_cron(self) -> Self:

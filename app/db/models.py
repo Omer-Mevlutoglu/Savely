@@ -462,10 +462,10 @@ class ProviderAccountDeletion(Base):
 
     Only the provider's id for the account is kept, never an email. A row is
     written in the same transaction as "delete my data" (`erased`, due at
-    once), or when the last pairing request of an account that never linked is
-    cleaned up (`never_linked`, due `UNLINKED_WEB_ACCOUNT_TTL_SECONDS` after that
-    request was opened). The signup cleanup deletes due accounts at the
-    provider and then the row; an account that is linked by then is kept.
+    once), or when the website emails a sign-in code (`never_linked`, due
+    `UNLINKED_WEB_ACCOUNT_TTL_SECONDS` later; a new code or pairing request
+    moves it later). The signup cleanup deletes due accounts at the provider
+    and then the row; an account that is linked by then is kept.
     """
 
     __tablename__ = "provider_account_deletion"
