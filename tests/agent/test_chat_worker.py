@@ -1098,3 +1098,12 @@ def test_the_signup_cleanup_runs_on_the_configured_interval(settings: Settings) 
     assert cleanup.name == CLEAN_UP_SIGNUP_JOB
     assert cleanup.minute == set(range(0, 60, 10))
     assert cleanup.second == {0}
+
+
+def test_with_signup_off_the_worker_runs_only_chat_answers_and_no_cleanup(
+    settings: Settings,
+) -> None:
+    worker = build_worker(settings, chat_settings(), None)
+
+    assert list(worker.functions) == [ANSWER_CHAT_MESSAGE_JOB]
+    assert worker.cron_jobs == []

@@ -16,6 +16,7 @@ from sqlalchemy.pool import NullPool
 from app.auth.fakes import FakeAuthProvider
 from app.config.auth import AuthSettings
 from app.config.base import Settings
+from app.config.signup_mode import SignupMode
 from app.ingestion.jobs import create_arq_redis
 from app.ingestion.session_state import RedisIngestionState
 from app.main import create_app
@@ -91,11 +92,10 @@ def settings() -> Settings:
     )
 
 
-def make_auth_settings(*, signup_gate_enabled: bool) -> AuthSettings:
+def make_auth_settings() -> AuthSettings:
     """Signup settings with the test values, never read from the environment."""
     return AuthSettings(
         _env_file=None,
-        signup_gate_enabled=signup_gate_enabled,
         signup_base_url=HttpUrl(TEST_SIGNUP_BASE_URL),
         pairing_code_length=TEST_PAIRING_CODE_LENGTH,
         pairing_code_ttl_seconds=TEST_PAIRING_CODE_TTL_SECONDS,
@@ -110,8 +110,8 @@ def make_auth_settings(*, signup_gate_enabled: bool) -> AuthSettings:
 
 @pytest.fixture
 def auth_settings() -> AuthSettings:
-    """Signup settings with the gate off, as in `.env.example`."""
-    return make_auth_settings(signup_gate_enabled=False)
+    """Signup settings with the test values."""
+    return make_auth_settings()
 
 
 @pytest.fixture
@@ -124,7 +124,9 @@ def auth_provider() -> FakeAuthProvider:
 async def client(
     settings: Settings, auth_settings: AuthSettings, auth_provider: FakeAuthProvider
 ) -> AsyncIterator[AsyncClient]:
-    transport = ASGITransport(app=create_app(settings, auth_settings, auth_provider))
+    transport = ASGITransport(
+        app=create_app(settings, auth_settings, auth_provider, SignupMode.OPEN)
+    )
     async with AsyncClient(transport=transport, base_url="http://testserver") as http_client:
         yield http_client
 

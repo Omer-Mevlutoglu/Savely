@@ -306,7 +306,7 @@ What happens to a message ([`app/adapters/instagram.py`](../app/adapters/instagr
 | Any other text | A chat job for the response agent (route `chat`), with no model call for routing |
 | Anything else (read receipts, reactions, the bot's own messages, other attachments) | Ignored, and logged without its content |
 
-- **First contact:** with the signup gate off, the first message from an Instagram account creates its `user` and `platform_account` rows. With it on, only a finished signup creates them (see [Signup gate](#signup-gate)).
+- **First contact:** with `SIGNUP_MODE` `off` or `open`, the first message from an Instagram account creates its `user` and `platform_account` rows. With `required`, only a finished signup creates them (see [Signup gate](#signup-gate)).
 - **Message id:** every saved item keeps the id of the message it came in with (`source_message_id`), so answers can reply to it (decision record 0004).
 - **One item per post and per message:** sharing the same post twice, or a webhook that Meta delivers twice, creates one saved item. Two reels saved into the collection have no post id, so they stay two items (decision record 0007).
 - **Jobs:** new items are queued as `index_saved_item` and texts as `answer_chat_message` on Redis, through `arq` ([`app/ingestion/jobs.py`](../app/ingestion/jobs.py)). A job holds only ids; the caption, text and media link it works on are in a per-user payload hash ([`app/ingestion/session_state.py`](../app/ingestion/session_state.py)). Each job name has its own arq queue (`arq:queue:indexing`, `arq:queue:chat`), so a worker only takes the jobs it can run. The indexing worker runs `index_saved_item` (see [Indexing pipeline](#indexing-pipeline)). The chat worker runs `answer_chat_message` (see [Chat worker](#chat-worker)).
@@ -377,7 +377,7 @@ All configuration comes from environment variables. Locally they live in `.env`,
 | `INSTAGRAM_REPLY_WINDOW_HOURS` | DM replies | How long after the user's last message the bot may reply: more than 0 and at most `24` (Instagram's limit) |
 | `SEND_API_TIMEOUT_SECONDS` | DM replies | Time limit of one Send API request |
 | `SEND_API_MAX_ATTEMPTS`, `SEND_API_RETRY_BASE_DELAY_SECONDS`, `SEND_API_RETRY_MAX_DELAY_SECONDS` | DM replies | Retries when Meta throttles a message or the connection never opens: total attempts, first wait, longest wait |
-| `SIGNUP_GATE_ENABLED` | API | Whether senders without a Savely account are stopped and sent the signup link. `false` in `.env.example` (see [Signup gate](#signup-gate)) |
+| `SIGNUP_MODE` | API, chat worker | `off`: no signup website, no gate, no Stytch, and none of the variables below up to `UNLINKED_WEB_ACCOUNT_TTL_SECONDS` is read. `open`: the website and `LINK` codes work, and senders without an account are still saved as before. `required`: senders without an account are stopped and sent the signup link. `off` in `.env.example` (see [Signup gate](#signup-gate)) |
 | `SIGNUP_BASE_URL` | API, chat worker | The public HTTPS address of the signup website, sent in the bot's replies |
 | `PAIRING_CODE_LENGTH` | API | Characters in a pairing code, 6 to 16; `8` in `.env.example` |
 | `PAIRING_CODE_TTL_SECONDS` | API, chat worker | How long a pairing code and its request last; `600` in `.env.example` |
@@ -444,10 +444,11 @@ Every Instagram message goes through the signup gate ([`app/signup/gate.py`](../
 | A tap on "No" | Cancels that pairing request | "Cancelled…" or "no longer open" |
 | `LINK <code>` (any case; spaces and dashes ignored) | Claims the open request with that code | The confirmation with the masked email and two buttons, or "didn't work", "already used", "too many wrong codes", or "already linked" when the sender's account already has an email |
 | Anything else, from a sender with a `platform_account` | Passes on to ingestion, as before | — |
-| Anything else, from any sender, with `SIGNUP_GATE_ENABLED=false` | Passes on to ingestion, as before | — |
-| Anything else, from a sender without an account, with the gate on | Nothing is stored | A reminder, at most once per `SIGNUP_REMINDER_INTERVAL_SECONDS`, for the step the sender is on: the confirmation again if they claimed a code but didn't tap; "go back to the website and confirm there" if they tapped "Yes, link"; otherwise the signup link (it also tells someone who deleted their data to sign up again), or for a share "send this post again after signup" |
+| Anything else, from any sender, with `SIGNUP_MODE=open` | Passes on to ingestion, as before | — |
+| Anything else, from a sender without an account, with `SIGNUP_MODE=required` | Nothing is stored | A reminder, at most once per `SIGNUP_REMINDER_INTERVAL_SECONDS`, for the step the sender is on: the confirmation again if they claimed a code but didn't tap; "go back to the website and confirm there" if they tapped "Yes, link"; otherwise the signup link (it also tells someone who deleted their data to sign up again), or for a share "send this post again after signup" |
 
-- **Codes and taps are always handled by the gate**, even with the gate off and from linked users, so they never reach chat routing, `conversation_msg` or the logs.
+- **Signup off.** With `SIGNUP_MODE=off` there is no gate at all: every message goes to ingestion as before, `/signup` answers 404, and the chat worker has no Stytch client, no `send_signup_reply` job and no signup cleanup. If people linked an email before signup was turned off, their "delete my data" still deletes everything in Savely; the Stytch user waits in `provider_account_deletion`, and the bot says that step is still running, until signup is on again.
+- **Codes and taps are always handled by the gate** while signup is `open` or `required`, also from linked users, so they never reach chat routing, `conversation_msg` or the logs.
 - **Wrong codes.** A sender may send `PAIRING_MAX_FAILED_CLAIMS_PER_HOUR` codes that match no request in an hour. After that, every code gets "too many wrong codes" without being looked up, until the hour has passed. A repeated webhook counts once.
 - **Replies** are fixed English text ([`app/signup/replies.py`](../app/signup/replies.py)), sent by the chat worker's `send_signup_reply` job within Instagram's 24-hour window. One job per message id, so a webhook delivered twice gets one reply. Before the confirmation, the job looks up the sender's username (`GET <graph api>/<IGSID>?fields=username`, Meta's User Profile API) and keeps it on the request for the website; if that fails, the confirmation is still sent and the username stays empty, and the website asks the user to send the code again.
 - **Redis** holds two keys per sender, `savely:signup:<platform>:<sender id>:reminder|failed_claims`, and one per verified email, `savely:signup:web:<provider user id>:codes`. All expire by themselves; "delete my data" deletes them for each of the user's accounts and their email.
@@ -503,7 +504,7 @@ These steps run the full signup on one machine that serves the API through a pub
    ```bash
    SIGNUP_BASE_URL=https://<your tunnel>/signup
    INSTAGRAM_BOT_USERNAME=<the bot's Instagram username, without @>
-   SIGNUP_GATE_ENABLED=true     # or false: existing users and LINK codes work either way
+   SIGNUP_MODE=required         # or open: existing users and LINK codes work either way
    ```
    In the Meta app, the webhook's callback URL must be `https://<your tunnel>/webhooks/instagram` (see [Connect the Meta app](#connect-the-meta-app)).
 5. **Start and migrate:**
@@ -513,7 +514,7 @@ These steps run the full signup on one machine that serves the API through a pub
    `make migrate` adds the `web_identity` table (migration `0005`). After changing `.env` later, run `docker compose up -d` again so the API and the chat worker read it.
 6. **Check it.** `curl https://<your tunnel>/health` answers `{"status":"ok"}`, and `https://<your tunnel>/signup` shows the email page.
 7. **Sign up** from a phone with an Instagram account that has no Savely account yet:
-   1. DM the bot anything: it answers with the signup link (gate on).
+   1. DM the bot anything: it answers with the signup link (`SIGNUP_MODE=required`).
    2. Open the link, enter your email, then the code from the email.
    3. Tap **Get my code**, then **Open Instagram chat**, and send the `LINK …` message.
    4. Tap **Yes, link** in the chat, and **Link this account** on the website (either order).

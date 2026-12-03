@@ -29,7 +29,7 @@ from tests.conftest import (
     TEST_WEB_SESSION_MINUTES,
 )
 
-VALID_ENVIRONMENT = {
+CORE_ENVIRONMENT = {
     "LOG_LEVEL": "INFO",
     "DATABASE_URL": TEST_DATABASE_URL,
     "REDIS_URL": TEST_REDIS_URL,
@@ -38,7 +38,10 @@ VALID_ENVIRONMENT = {
     "META_WEBHOOK_VERIFY_TOKEN": TEST_META_WEBHOOK_VERIFY_TOKEN,
     "COLLECTION_HINT_WINDOW_SECONDS": str(TEST_COLLECTION_HINT_WINDOW_SECONDS),
     "INGESTION_STATE_TTL_SECONDS": str(TEST_INGESTION_STATE_TTL_SECONDS),
-    "SIGNUP_GATE_ENABLED": "false",
+}
+VALID_ENVIRONMENT = {
+    **CORE_ENVIRONMENT,
+    "SIGNUP_MODE": "open",
     "SIGNUP_BASE_URL": TEST_SIGNUP_BASE_URL,
     "PAIRING_CODE_LENGTH": str(TEST_PAIRING_CODE_LENGTH),
     "PAIRING_CODE_TTL_SECONDS": str(TEST_PAIRING_CODE_TTL_SECONDS),
@@ -121,3 +124,15 @@ def test_error_level_keeps_info_records_out_of_a_real_server_log(tmp_path: Path)
 
     assert response.status == 200
     assert [entry for entry in parse_log_lines(output) if entry["level"] != "ERROR"] == []
+
+
+def test_with_signup_off_the_api_starts_without_any_signup_variable(tmp_path: Path) -> None:
+    # The process gets only this environment, so no other signup variable is set.
+    environment = {**CORE_ENVIRONMENT, "SIGNUP_MODE": "off"}
+
+    with running_api(environment, tmp_path) as api:
+        health = api.get("/health")
+        signup = api.get("/signup")
+
+    assert health.status == 200
+    assert signup.status == 404

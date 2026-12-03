@@ -154,7 +154,7 @@ async def signup(
 ) -> AsyncIterator[Signup]:
     provider = FakeAuthProvider()
     job_queue = RecordingJobQueue()
-    auth_settings = make_auth_settings(signup_gate_enabled=True)
+    auth_settings = make_auth_settings()
     state = SignupState(ingestion_redis)
     ingestion = IngestionService(
         session_factory,
@@ -162,7 +162,9 @@ async def signup(
         ingestion_state,
         timedelta(seconds=settings.collection_hint_window_seconds),
     )
-    gate = SignupGate(session_factory, state, job_queue, auth_settings, provider.name)
+    gate = SignupGate(
+        session_factory, state, job_queue, auth_settings, provider.name, required=True
+    )
     deletions = ProviderAccountDeletions(
         session_factory,
         provider,

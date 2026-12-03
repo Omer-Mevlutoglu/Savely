@@ -8,7 +8,6 @@ from app.config.auth import AuthSettings
 
 ENV_EXAMPLE_PATH = Path(__file__).resolve().parents[2] / ".env.example"
 AUTH_ENVIRONMENT = {
-    "SIGNUP_GATE_ENABLED": "true",
     "SIGNUP_BASE_URL": "https://signup.example.test/",
     "PAIRING_CODE_LENGTH": "8",
     "PAIRING_CODE_TTL_SECONDS": "600",
@@ -37,7 +36,6 @@ def test_auth_settings_are_read_from_environment_variables(
 ) -> None:
     settings = load_from_environment_only()
 
-    assert settings.signup_gate_enabled is True
     assert str(settings.signup_base_url) == "https://signup.example.test/"
     assert settings.pairing_code_length == 8
     assert settings.pairing_code_ttl_seconds == 600
@@ -71,7 +69,6 @@ def test_missing_auth_variable_fails_at_load(
         ("PAIRING_CODE_TTL_SECONDS", "0"),
         ("PAIRING_MAX_FAILED_CLAIMS_PER_HOUR", "0"),
         ("SIGNUP_REMINDER_INTERVAL_SECONDS", "0"),
-        ("SIGNUP_GATE_ENABLED", "sometimes"),
         ("PAIRING_MAX_CODES_PER_HOUR", "0"),
         # Outside the auth provider's limits for a session.
         ("WEB_SESSION_MINUTES", "4"),
@@ -100,7 +97,7 @@ def test_a_rejected_address_is_not_repeated_in_the_error(environment: pytest.Mon
     assert "synthetic-signup-host" not in str(raised.value)
 
 
-def test_env_example_lists_every_auth_variable_with_the_gate_off(
+def test_env_example_lists_every_auth_variable_with_valid_values(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     assignments = re.findall(r"^([A-Z_]+)=(.*)$", ENV_EXAMPLE_PATH.read_text(), flags=re.MULTILINE)
@@ -109,4 +106,4 @@ def test_env_example_lists_every_auth_variable_with_the_gate_off(
     for name in AUTH_ENVIRONMENT:
         monkeypatch.setenv(name, example[name])
 
-    assert load_from_environment_only().signup_gate_enabled is False
+    assert load_from_environment_only().pairing_code_length == 8

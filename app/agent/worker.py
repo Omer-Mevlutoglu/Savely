@@ -84,7 +84,8 @@ from app.config.signup_cleanup import (
     SignupCleanupSettings,
     get_signup_cleanup_settings,
 )
-from app.db.deletion import UserDataEraser
+from app.config.signup_mode import SignupMode, get_signup_mode_settings
+from app.db.deletion import ProviderAccountDeleter, UserDataEraser
 from app.db.session import create_engine, create_session_factory
 from app.ingestion.erasure import IngestionDataEraser
 from app.ingestion.jobs import (
@@ -269,7 +270,7 @@ def build_toolbox(
     settings: Settings,
     pipeline_settings: PipelineSettings,
     chat_settings: ChatSettings,
-    provider_accounts: ProviderAccountDeletions,
+    provider_accounts: ProviderAccountDeleter | None,
 ) -> Toolbox:
     """Build the response agent's tools, with an eraser that reaches every store.
 
@@ -281,7 +282,8 @@ def build_toolbox(
         settings: The app's settings, for ingestion's state lifetime.
         pipeline_settings: The vocabulary's rules and the media folder.
         chat_settings: Short-term memory's lifetime and length.
-        provider_accounts: Deletes the user's Stytch user after "delete my data".
+        provider_accounts: Deletes the user's Stytch user after "delete my data";
+            `None` while signup is off, when a Stytch deletion waits for it to be on again.
 
     Returns:
         The toolbox.
@@ -374,14 +376,9 @@ async def start_worker(ctx: JobContext) -> None:
     auth_http = httpx.AsyncClient()
     models = timed_model_clients(build_model_clients(model_settings, model_http))
     redis: ArqRedis = ctx[_REDIS]
-    auth_settings = get_auth_settings()
-    provider_accounts = ProviderAccountDeletions(
-        sessions,
-        StytchAuthProvider(auth_http, get_auth_provider_settings()),
-        request_retention=timedelta(minutes=auth_settings.web_session_minutes),
-    )
-    ctx[_SIGNUP_CLEANUP] = build_signup_cleanup(
-        sessions, provider_accounts, auth_settings, get_signup_cleanup_settings()
+    signup_on = get_signup_mode_settings().signup_mode is not SignupMode.OFF
+    provider_accounts = (
+        _start_signup(ctx, sessions, auth_http, messenger_http) if signup_on else None
     )
     toolbox = build_toolbox(
         sessions,
@@ -397,15 +394,6 @@ async def start_worker(ctx: JobContext) -> None:
     messenger_settings = get_messenger_settings()
     messenger = InstagramMessenger(messenger_http, messenger_settings)
     sender = AnswerSender(messenger)
-    ctx[_SIGNUP_SENDER] = SignupReplySender(
-        sessions,
-        SignupReplies(
-            str(auth_settings.signup_base_url),
-            timedelta(seconds=auth_settings.pairing_code_ttl_seconds),
-        ),
-        messenger,
-        InstagramProfiles(messenger_http, messenger_settings),
-    )
     ingestion_state = RedisIngestionState(
         redis, timedelta(seconds=settings.ingestion_state_ttl_seconds)
     )
@@ -441,6 +429,34 @@ async def start_worker(ctx: JobContext) -> None:
     )
 
 
+def _start_signup(
+    ctx: JobContext,
+    sessions: async_sessionmaker[AsyncSession],
+    auth_http: httpx.AsyncClient,
+    messenger_http: httpx.AsyncClient,
+) -> ProviderAccountDeletions:
+    auth_settings = get_auth_settings()
+    provider_accounts = ProviderAccountDeletions(
+        sessions,
+        StytchAuthProvider(auth_http, get_auth_provider_settings()),
+        request_retention=timedelta(minutes=auth_settings.web_session_minutes),
+    )
+    ctx[_SIGNUP_CLEANUP] = build_signup_cleanup(
+        sessions, provider_accounts, auth_settings, get_signup_cleanup_settings()
+    )
+    messenger_settings = get_messenger_settings()
+    ctx[_SIGNUP_SENDER] = SignupReplySender(
+        sessions,
+        SignupReplies(
+            str(auth_settings.signup_base_url),
+            timedelta(seconds=auth_settings.pairing_code_ttl_seconds),
+        ),
+        InstagramMessenger(messenger_http, messenger_settings),
+        InstagramProfiles(messenger_http, messenger_settings),
+    )
+    return provider_accounts
+
+
 async def _close(engine: AsyncEngine, http_clients: tuple[httpx.AsyncClient, ...]) -> None:
     await asyncio.gather(*(client.aclose() for client in http_clients))
     await engine.dispose()
@@ -460,7 +476,7 @@ async def stop_worker(ctx: JobContext) -> None:
 def build_worker(
     settings: Settings,
     chat_settings: ChatSettings,
-    cleanup_settings: SignupCleanupSettings,
+    cleanup_settings: SignupCleanupSettings | None,
     *,
     on_startup: StartupShutdown = start_worker,
     redis_pool: ArqRedis | None = None,
@@ -473,7 +489,8 @@ def build_worker(
     Args:
         settings: The app's settings, for the Redis URL.
         chat_settings: Tries, concurrency and the job timeout.
-        cleanup_settings: How often the signup cleanup runs.
+        cleanup_settings: How often the signup cleanup runs; `None` while
+            signup is off, when the worker runs no signup job at all.
         on_startup: Builds the job resources; tests pass their own.
         redis_pool: A Redis client to use instead of one from the URL; tests pass one.
         burst: Stop once the queue is empty, instead of waiting for more jobs.
@@ -481,23 +498,26 @@ def build_worker(
     Returns:
         The worker. `run()` starts it.
     """
-    minutes, seconds = sweep_schedule(cleanup_settings.signup_cleanup_interval_seconds)
-    return Worker(
-        functions=[
-            func(
-                answer_chat_message,
-                name=ANSWER_CHAT_MESSAGE_JOB,
-                max_tries=chat_settings.chat_max_tries,
-            ),
+    functions = [
+        func(
+            answer_chat_message,
+            name=ANSWER_CHAT_MESSAGE_JOB,
+            max_tries=chat_settings.chat_max_tries,
+        )
+    ]
+    cron_jobs = []
+    if cleanup_settings is not None:
+        functions.append(
             func(
                 send_signup_reply,
                 name=SEND_SIGNUP_REPLY_JOB,
                 max_tries=chat_settings.chat_max_tries,
                 # The job's arguments hold the sender's platform id; arq keeps them with a result.
                 keep_result=0,
-            ),
-        ],
-        cron_jobs=[
+            )
+        )
+        minutes, seconds = sweep_schedule(cleanup_settings.signup_cleanup_interval_seconds)
+        cron_jobs.append(
             cron(
                 clean_up_signup,
                 name=CLEAN_UP_SIGNUP_JOB,
@@ -506,7 +526,10 @@ def build_worker(
                 # Not at startup: a deletion that failed waits for the next run anyway.
                 run_at_startup=False,
             )
-        ],
+        )
+    return Worker(
+        functions=functions,
+        cron_jobs=cron_jobs,
         queue_name=CHAT_QUEUE,
         redis_settings=RedisSettings.from_dsn(str(settings.redis_url)),
         redis_pool=redis_pool,
@@ -527,7 +550,9 @@ def main() -> None:
     Raises:
         pydantic.ValidationError: If a required setting is missing or invalid.
     """
-    build_worker(get_settings(), get_chat_settings(), get_signup_cleanup_settings()).run()
+    signup_on = get_signup_mode_settings().signup_mode is not SignupMode.OFF
+    cleanup_settings = get_signup_cleanup_settings() if signup_on else None
+    build_worker(get_settings(), get_chat_settings(), cleanup_settings).run()
 
 
 if __name__ == "__main__":

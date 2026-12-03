@@ -10,7 +10,7 @@ It reads each message in this order:
    send `PAIRING_MAX_FAILED_CLAIMS_PER_HOUR` codes that match no request in an
    hour; after that every code gets "too many attempts" until the hour passes.
 3. **Anything else** passes on to ingestion when the sender is linked (has a
-   platform account), or the gate is off (`SIGNUP_GATE_ENABLED=false`). An
+   platform account), or signup isn't required (`SIGNUP_MODE=open`). An
    unlinked sender gets a reminder, at most once per
    `SIGNUP_REMINDER_INTERVAL_SECONDS` (at most once per
    `PAIRING_CODE_TTL_SECONDS` while they hold a claim, which expires sooner),
@@ -21,9 +21,9 @@ It reads each message in this order:
    link" is told to finish on the website; anyone else, including someone who
    deleted their data, gets the signup link.
 
-Steps 1 and 2 apply to linked and unlinked senders alike, and also while the
-gate is off, so a code or a tap never reaches chat routing, the conversation
-history or the logs.
+Steps 1 and 2 apply to linked and unlinked senders alike, and also while
+signup isn't required, so a code or a tap never reaches chat routing, the
+conversation history or the logs. With `SIGNUP_MODE=off` there is no gate.
 
 The gate only decides and queues: each reply is a `send_signup_reply` job,
 queued under an id made from the message's id, so a webhook delivered twice
@@ -97,6 +97,8 @@ class SignupGate:
         job_queue: JobQueue,
         settings: AuthSettings,
         provider: str,
+        *,
+        required: bool,
         clock: Clock = _utc_now,
     ) -> None:
         """Create the gate.
@@ -105,8 +107,10 @@ class SignupGate:
             session_factory: Opens the database sessions.
             state: The reminder limit and wrong-code counts, in Redis.
             job_queue: Where reply jobs are queued.
-            settings: Whether the gate is on, and its limits.
+            settings: The gate's limits and reply wording.
             provider: The auth provider's name, stored with a new link.
+            required: Whether a sender without an account is stopped
+                (`SIGNUP_MODE=required`) or ingested (`open`).
             clock: Returns the current time in UTC; tests pass a fixed one.
         """
         self._session_factory = session_factory
@@ -114,6 +118,7 @@ class SignupGate:
         self._job_queue = job_queue
         self._settings = settings
         self._provider = provider
+        self._required = required
         self._clock = clock
 
     async def admit(self, message: SenderMessage) -> GateDecision:
@@ -138,7 +143,7 @@ class SignupGate:
         if code is not None:
             await self._claim(message, code)
             return GateDecision.HANDLED
-        if not self._settings.signup_gate_enabled:
+        if not self._required:
             return GateDecision.PASS
         async with self._session_factory() as session:
             if await is_linked(session, message.platform, message.sender_id):
@@ -148,8 +153,8 @@ class SignupGate:
 
     @property
     def requires_signup(self) -> bool:
-        """Whether only a finished signup may create a sender's account (`SIGNUP_GATE_ENABLED`)."""
-        return self._settings.signup_gate_enabled
+        """Whether only a finished signup may create a sender's account (`SIGNUP_MODE=required`)."""
+        return self._required
 
     async def turn_away(self, message: SenderMessage) -> None:
         """Keep nothing of an unlinked sender's message and remind them of signup.

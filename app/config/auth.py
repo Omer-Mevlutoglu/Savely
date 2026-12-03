@@ -27,15 +27,12 @@ class AuthSettings(BaseSettings):
     """Configuration of the signup gate and of pairing an Instagram account with an email.
 
     Read by the API (the gate in the webhook and the signup website) and by the
-    chat worker (the signup replies). Like the other settings groups, values come from environment
-    variables with `.env` as a fallback, no field has a default, and a
-    validation error names the field but never repeats its value.
+    chat worker (the signup replies), only while `SIGNUP_MODE` is not `off`.
+    Like the other settings groups, values come from environment variables
+    with `.env` as a fallback, no field has a default, and a validation error
+    names the field but never repeats its value.
 
     Attributes:
-        signup_gate_enabled: Whether senders without a Savely account are stopped
-            at the webhook and sent the signup link (`SIGNUP_GATE_ENABLED`). Off,
-            every sender is ingested as before; `LINK` codes and taps on the
-            Instagram confirmation are still handled, so they never reach chat.
         signup_base_url: The public address of the signup website, sent in the
             invitation (`SIGNUP_BASE_URL`). The same for every sender: it
             carries no token.
@@ -66,7 +63,6 @@ class AuthSettings(BaseSettings):
         hide_input_in_errors=True,
     )
 
-    signup_gate_enabled: bool
     # Users open it in their browser, so plain HTTP is refused.
     signup_base_url: Annotated[HttpUrl, UrlConstraints(allowed_schemes=["https"])]
     pairing_code_length: int = Field(ge=MIN_PAIRING_CODE_LENGTH, le=MAX_PAIRING_CODE_LENGTH)

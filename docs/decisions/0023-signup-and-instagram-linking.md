@@ -53,8 +53,8 @@ Without the Instagram confirmation, the third case would attach the attacker's e
   - **A new sender is unlinked** until they finish signup.
   - **A user who deleted their data** has no row left, so they sign up again.
 - **An unlinked sender:** the webhook stores no message body, caption, media link, receipt or payload. It creates no user, item, chat job or indexing job. It keeps only short-lived Redis state to rate-limit reminders and count wrong codes, and queues one job to send the fixed reply, under an id made from the message id, so a repeated webhook is answered once. For a shared post, including a save into a collaborative collection (the adapter can't tell them apart), the reply says "send this post again after signup".
-- **`LINK <code>`** and taps on the Instagram confirmation are recognized before any other routing, from linked and unlinked senders alike, and also while the gate is off. They never reach chat routing, ingestion state, `conversation_msg` or the logs.
-- **`SIGNUP_GATE_ENABLED`** switches the gate on and is off by default. Turning it off pauses onboarding and changes nothing for linked accounts.
+- **`LINK <code>`** and taps on the Instagram confirmation are recognized before any other routing, from linked and unlinked senders alike, whenever signup is on. They never reach chat routing, ingestion state, `conversation_msg` or the logs.
+- **`SIGNUP_MODE`** is `off`, `open` or `required`, and `off` by default. With `off` nothing of signup is built or configured: no gate, no website, no Stytch. With `open` the website and codes work but unlinked senders are still saved; `required` turns the gate on. Going back to `open` or `off` pauses onboarding and changes nothing for linked accounts.
 
 ### 4. Auth provider: Stytch
 
@@ -113,7 +113,7 @@ All of these are settings in a new `AuthSettings` (`app/config/auth.py`), with t
 | `PAIRING_MAX_FAILED_CLAIMS_PER_HOUR` | 5 | Wrong codes one Instagram sender may send per hour |
 | `PAIRING_MAX_CODES_PER_HOUR` | 5 | Codes one verified account may request per hour |
 | `SIGNUP_REMINDER_INTERVAL_SECONDS` | 3600 | The least time between two reminders to the same unlinked sender |
-| `SIGNUP_GATE_ENABLED` | `false` | Point 3 |
+| `SIGNUP_MODE` | `off` | Point 3 |
 | `SIGNUP_BASE_URL` | dummy value | The public address of the signup website |
 | `AUTH_PROVIDER_API_URL` | Stytch's test URL | Stytch's test or live API |
 | `AUTH_PROVIDER_PROJECT_ID`, `AUTH_PROVIDER_SECRET` | dummy values | Secrets; real values only in `.env` |
@@ -166,7 +166,7 @@ Codes, tokens, emails, Instagram ids and message bodies never appear in logs.
 Each ticket gets its own branch from the latest `upstream/main`, its own worktree, and the usual checks (`ruff format --check .`, `ruff check .`, `mypy app`, `pytest`):
 
 1. **Instagram signup gate:**
-   - the gate and `SIGNUP_GATE_ENABLED`;
+   - the gate and its switch (now `SIGNUP_MODE`);
    - the fixed replies;
    - `LINK <code>` claims, with limits;
    - the handle lookup;
@@ -225,7 +225,7 @@ Decisions taken while building the tickets, within the design above. Omer approv
 - **Unlinked senders leave almost nothing behind:** a few short-lived Redis keys and nothing in Postgres.
 - **The API serves web pages** and calls an external auth provider. The provider's secrets are new, and are kept like the others.
 - **Two new tables and one migration.** "Delete my data" reaches one more external service.
-- **The gate is off until all three tickets are merged** and the staging test (a fresh Instagram account, iOS and Android) has passed. Turning it on in production is a separate step.
+- **Signup stays `off` until all three tickets are merged** and the staging test (a fresh Instagram account, iOS and Android) has passed. Turning it on in production is a separate step.
 
 **Ticket 3 (recovery and deletion).** Omer chose the scope on 2 Dec 2026: clearer bot messages for people stuck in signup now, account recovery (moving saves to a new Instagram account through the email) as a later ticket of its own, and the "safe" Stytch cleanup.
 - **Recovery messages.** The reminder an unlinked sender gets names the step they are stuck on, from the pairing request they hold: the Instagram confirmation again (a claim not yet tapped), "go back to the website and confirm" (tapped "Yes, link"), or the signup link (no live claim). After "delete my data" nothing about the sender is kept, so the bot can't tell them apart from a new sender; the invitation itself says that someone who deleted their data signs up again the same way. The model-written "done" message of "delete my data" is unchanged.
@@ -239,3 +239,6 @@ Decisions taken while building the tickets, within the design above. Omer approv
 - **The Stytch deletion stays pending until Stytch confirms it.** The cleanup keeps retrying an `erased` row even if the same email signed up and linked again; the deletion also removes a `web_identity` left pointing at that Stytch user. While it waits, the "done" message of "delete my data" gets one fixed English line after it ("your sign-in email will be removed … usually within a few minutes"), so no prompt changed and no eval was needed. The website deletes such a Stytch user before the same email can sign in again, and asks the person to try again later if Stytch is still down.
 - **Queued signup replies are erased.** The gate and the website note each signup reply job in a per-sender Redis set (expiring when arq would drop the job). "Delete my data" takes those jobs off the queue, and the chat worker keeps no result of them. Before sending, it checks again: "Your account is linked" goes only to a linked sender, the invitations and "finish on the website" only to an unlinked one.
 - **Reminders aren't muted by the first invitation.** Claiming a code or tapping "Yes, link" frees the reminder limit, and a reminder about a claim waits no longer than the code lives.
+
+**Changes after Muhammed's review of the pull request.** Omer approved the plan for these on 3 Dec 2026; they wait for Muhammed's approval with the rest.
+- **Signup can be fully off.** `SIGNUP_MODE` (`off`, `open`, `required`) replaces `SIGNUP_GATE_ENABLED`. With `off`, the API and the chat worker build no signup part and read none of the signup, auth provider or cleanup settings, so merging changes nothing for users or for deploy config. If signup is turned off after people linked an email, "delete my data" still erases everything in Savely, and the Stytch user waits in `provider_account_deletion` until signup is on again.

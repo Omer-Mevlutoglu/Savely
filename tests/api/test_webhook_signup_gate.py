@@ -90,8 +90,9 @@ def build_gate(
         session_factory,
         signup_state,
         job_queue,
-        make_auth_settings(signup_gate_enabled=enabled),
+        make_auth_settings(),
         PROVIDER,
+        required=enabled,
         clock=lambda: NOW,
     )
 
