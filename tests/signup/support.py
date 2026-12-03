@@ -6,18 +6,19 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import PairingRequest, PairingStatus, PlatformAccount, User, WebIdentity
-from app.signup.codes import pairing_code_digest
+from app.signup.codes import generate_pairing_code, pairing_code_digest
 
 PLATFORM = "instagram"
 NOW = datetime(2026, 12, 2, 12, 0, tzinfo=UTC)
 CODE_LIFETIME = timedelta(minutes=10)
 MASKED_EMAIL = "j***@g***.com"
 PROVIDER = "synthetic-provider"
+CODE_LENGTH = 8
 
 
 def new_code() -> str:
-    """A fresh code in the pairing alphabet, so tests never share a request."""
-    return uuid.uuid4().hex.upper().translate(str.maketrans("01", "23"))[:8]
+    """A fresh code as the website makes them, so tests never share a request."""
+    return generate_pairing_code(CODE_LENGTH)
 
 
 async def add_pairing_request(

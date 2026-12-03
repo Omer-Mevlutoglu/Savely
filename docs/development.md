@@ -444,7 +444,7 @@ Every Instagram message goes through the signup gate ([`app/signup/gate.py`](../
 |---|---|---|
 | A tap on "Yes, link" under the confirmation | Confirms that pairing request, if this sender claimed it and it is still open. If the website confirmed already, it links the account | "Now go back to the website…", or "Your account is linked…", or "no longer open" |
 | A tap on "No" | Cancels that pairing request | "Cancelled…" or "no longer open" |
-| `LINK <code>` (any case; spaces and dashes ignored) | Claims the open request with that code | The confirmation with the masked email and two buttons, or "didn't work", "already used", "too many wrong codes", or "already linked" when the sender's account already has an email |
+| `LINK <code>` (any case; spaces and dashes ignored; a code always has at least two digits and two letters, so "link pasta bar" is ordinary chat) | Claims the open request with that code | The confirmation with the masked email and two buttons, or "didn't work", "already used", "too many wrong codes", or "already linked" when the sender's account already has an email |
 | Anything else, from a sender with a `platform_account` | Passes on to ingestion, as before | — |
 | Anything else, from any sender, with `SIGNUP_MODE=open` | Passes on to ingestion, as before | — |
 | Anything else, from a sender without an account, with `SIGNUP_MODE=required` | Nothing is stored | A reminder, at most once per `SIGNUP_REMINDER_INTERVAL_SECONDS`, for the step the sender is on: the confirmation again if they claimed a code but didn't tap; "go back to the website and confirm there" if they tapped "Yes, link"; otherwise the signup link (it also tells someone who deleted their data to sign up again), or for a share "send this post again after signup" |
