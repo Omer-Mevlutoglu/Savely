@@ -481,7 +481,7 @@ The API serves the signup website itself, as server-rendered pages under `/signu
 
 | Step | Page | What happens |
 |---|---|---|
-| 1 | `GET /signup` | The user enters their email |
+| 1 | `GET /signup` | A short explanation of Savely and its signup steps; the user enters their email |
 | 2 | `POST /signup/email` | Stytch emails a code (`/v1/otps/email/login_or_create`) |
 | 3 | `GET`, `POST /signup/code` | The user enters the code; Stytch checks it and opens a session for `WEB_SESSION_MINUTES` (`/v1/otps/authenticate`) |
 | 4 | `GET /signup/pair` | Shows where the pairing is. While it waits for Instagram, it reloads itself every `SIGNUP_STATUS_REFRESH_SECONDS` |

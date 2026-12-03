@@ -652,3 +652,14 @@ async def test_an_address_past_its_hourly_codes_gets_too_many_attempts(signup: S
     assert response.status_code == 429
     assert "Too many attempts" in response.text
     assert signup.provider.sent_emails == [email] * TEST_SIGNUP_MAX_EMAIL_CODES_PER_HOUR
+
+
+async def test_the_email_page_explains_what_savely_is_before_asking_for_an_email(
+    signup: Signup,
+) -> None:
+    page = await signup.browser().open("/signup")
+
+    assert page.status_code == 200
+    explanation = page.text.index("Savely keeps track of the posts and reels you save")
+    assert explanation < page.text.index('name="email"')
+    assert "never ask for your Instagram password" in page.text

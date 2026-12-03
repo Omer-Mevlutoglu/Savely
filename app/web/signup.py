@@ -2,7 +2,7 @@
 
 | Page | What it does |
 |---|---|
-| `GET /signup` | Asks for an email; a signed-in browser goes on to `/signup/pair` |
+| `GET /signup` | Explains Savely, asks for an email; signed in: on to `/signup/pair` |
 | `POST /signup/email` | Emails a code, then shows `/signup/code` |
 | `GET, POST /signup/code` | Asks for the code, then signs the browser in |
 | `GET /signup/pair` | Shows where the pairing is; reloads itself while it waits |
