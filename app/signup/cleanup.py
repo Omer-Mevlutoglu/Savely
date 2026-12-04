@@ -22,8 +22,9 @@ The chat worker runs `SignupCleanup.sweep` as an arq cron every
      anyway, that web identity goes with the account it points to.
    - A `never_linked` account is kept, and its row dropped, when it is linked
      by then (the person came back with the same email and finished signup),
-     and waits while it still has a pairing request, so a signup in progress
-     is never broken.
+     and waits while it still has a pairing request, or when a new email code
+     moved its deadline after the run picked it, so a signup in progress is
+     never broken.
    If the provider fails, the row stays with one more failed attempt, and the
    run stops deleting until the next one, so an outage isn't hammered.
 
@@ -306,6 +307,10 @@ class ProviderAccountDeletions:
     async def _never_linked_must_wait(
         self, session: AsyncSession, row: ProviderAccountDeletion
     ) -> Deletion | None:
+        # The sweep picked the row as due, but a new email code may have moved its
+        # deadline since; the locked row is what counts.
+        if row.delete_after > self._clock():
+            return Deletion.POSTPONED
         if await email_is_linked(session, row.provider, row.provider_user_id):
             await session.delete(row)
             return Deletion.KEPT

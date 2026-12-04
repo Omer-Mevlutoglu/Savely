@@ -20,7 +20,7 @@ from app.db.models import (
     ProviderDeletionReason,
     WebIdentity,
 )
-from app.signup.cleanup import ErasureState, ProviderAccountDeletions, SignupCleanup
+from app.signup.cleanup import Deletion, ErasureState, ProviderAccountDeletions, SignupCleanup
 from tests.signup.support import (
     NOW,
     add_linked_account,
@@ -252,6 +252,24 @@ async def test_an_account_with_a_signup_in_progress_is_postponed(
     row = await recorded(session_factory, provider_user_id)
     assert row is not None
     assert row.delete_after == request.expires_at + REQUEST_RETENTION
+
+
+async def test_an_account_whose_deadline_moved_after_the_run_picked_it_is_postponed(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    provider = FakeAuthProvider()
+    provider_user_id = new_provider_user_id()
+    async with session_factory.begin() as session:
+        # A new email code moved the deadline after the run selected the row as due.
+        await record_deletion(session, provider, provider_user_id, delete_after=NOW + UNLINKED_TTL)
+
+    outcome = await build_deletions(session_factory, provider).delete_account(
+        ProviderAccount(provider.name, provider_user_id)
+    )
+
+    assert outcome is Deletion.POSTPONED
+    assert provider.deleted_users == []
+    assert await recorded(session_factory, provider_user_id) is not None
 
 
 async def test_a_provider_failure_keeps_the_row_and_stops_the_run(
