@@ -184,7 +184,7 @@ Each ticket gets its own branch from the latest `upstream/main`, its own worktre
    - deleting the Stytch user and retrying it;
    - checks that grandfathered users keep their saves.
 
-Every ticket updates `docs/ARCHITECTURE.md`, `docs/development.md` and `.env.example` for what it adds. Pushing each branch and opening each pull request needs Omer's approval; merging into `main` needs Muhammed's.
+Every ticket updates `docs/ARCHITECTURE.md`, `docs/development.md` and `.env.example` for what it adds. Pushing each branch, opening each pull request and merging into `main` need Muhammed's approval.
 
 ## Implementation notes
 
@@ -224,7 +224,7 @@ Decisions taken while building the tickets, within the design above. Omer approv
 - **Existing users see no change.**
 - **Unlinked senders leave almost nothing behind:** a few short-lived Redis keys and nothing in Postgres.
 - **The API serves web pages** and calls an external auth provider. The provider's secrets are new, and are kept like the others.
-- **Two new tables and one migration.** "Delete my data" reaches one more external service.
+- **Three new tables and three migrations:** `pairing_request` (0004), `web_identity` (0005) and `provider_account_deletion` (0006). "Delete my data" reaches one more external service.
 - **Signup stays `off` until all three tickets are merged** and the staging test (a fresh Instagram account, iOS and Android) has passed. Turning it on in production is a separate step.
 
 **Ticket 3 (recovery and deletion).** Omer chose the scope on 2 Dec 2026: clearer bot messages for people stuck in signup now, account recovery (moving saves to a new Instagram account through the email) as a later ticket of its own, and the "safe" Stytch cleanup.
@@ -247,3 +247,4 @@ Decisions taken while building the tickets, within the design above. Omer approv
 - **Opening a page never deletes at Stytch.** A page only checks the session; if its account waits for "delete my data", the browser is signed out. Only a form (the email, a new code, confirm, cancel) finishes that deletion.
 - **Ordinary text isn't read as a code.** Every pairing code has at least two digits and two letters, and only one such word after `LINK` (with or without its middle dash) counts as a code. Words are never joined, so "link pasta bar", "link my 2 saves" or "link me 23 bars" stays a normal message. Eight characters still give about 6 × 10^11 codes.
 - **The wrong-code limit holds for codes sent at once.** A code is counted before it is looked up, in one Redis transaction, and taken off the count when it matched a request. Before, the count was read first and written after the lookup, so parallel messages could all pass.
+- **Known gap: a Stytch user created while the database is down.** Stytch creates its user when the code is sent, and the website records it right after. If the database fails in between, that user isn't recorded. Deleting it at Stytch instead isn't safe, because without the database Savely can't tell whether it belongs to someone already linked. If the person tries again, the same Stytch user is recorded then; only someone who gives up right after the error stays at Stytch.
