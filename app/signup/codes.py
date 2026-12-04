@@ -3,7 +3,8 @@
 A code is shown on the website as two halves with a dash ("7KQ2-M9XD") and sent
 to the bot as `LINK 7KQ2-M9XD`. Its alphabet leaves out characters that look
 alike (0 and O, 1, I and L), so a code read off one screen and typed on a phone
-comes out right. Reading it back ignores case, spaces and dashes.
+comes out right. Reading it back ignores case and the dash, but the code must
+be one word: words separated by spaces are never joined into a code.
 
 Every code has at least two digits and two letters, and only such text is
 read as a code. So an ordinary message that starts with "link", like "link
@@ -23,12 +24,13 @@ from typing import Final
 
 PAIRING_CODE_ALPHABET: Final = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"
 LINK_COMMAND: Final = "LINK"
-# "LINK", optionally followed by ":" or "-", then the code. Anything that can't
-# be a code is left alone, so "link the café I saved" stays an ordinary question.
+# "LINK", optionally followed by ":" or "-", then the code as one word, with at
+# most one dash inside it, as the website shows it. Several words are never
+# joined into a code, so "link me 23 bars" stays an ordinary message.
 _LINK_MESSAGE = re.compile(
-    rf"^\s*{LINK_COMMAND}(?:\s*[:\-]\s*|\s+)(?P<code>[^\n]+?)\s*$", re.IGNORECASE
+    rf"^\s*{LINK_COMMAND}(?:\s*[:\-]\s*|\s+)(?P<code>[0-9A-Z]+(?:-[0-9A-Z]+)?)\s*$",
+    re.IGNORECASE,
 )
-_IGNORED_IN_CODE = re.compile(r"[\s\-]")
 MIN_CODE_DIGITS: Final = 2
 MIN_CODE_LETTERS: Final = 2
 
@@ -70,7 +72,7 @@ def read_link_message(text: str, length: int) -> str | None:
     match = _LINK_MESSAGE.match(text)
     if match is None:
         return None
-    code = _IGNORED_IN_CODE.sub("", match.group("code")).upper()
+    code = match.group("code").replace("-", "").upper()
     if len(code) != length or any(character not in PAIRING_CODE_ALPHABET for character in code):
         return None
     return code if _has_code_mix(code) else None

@@ -36,13 +36,12 @@ def test_alphabet_leaves_out_characters_that_look_alike() -> None:
     "text",
     [
         "LINK 7KQ2-M9XD",
-        "link 7kq2 m9xd",
         "LINK:7KQ2M9XD",
         "  Link - 7KQ2-M9XD ",
         "LINK 7KQ2M9XD",
     ],
 )
-def test_link_message_gives_the_code_whatever_the_case_spaces_or_dashes(text: str) -> None:
+def test_link_message_gives_the_code_whatever_the_case_or_dash(text: str) -> None:
     assert read_link_message(text, CODE_LENGTH) == "7KQ2M9XD"
 
 
@@ -51,6 +50,11 @@ def test_link_message_gives_the_code_whatever_the_case_spaces_or_dashes(text: st
     [
         "link the cafe I saved",
         "link pasta bar",
+        "link me 23 bars",
+        "link 2 bars 4 me",
+        "link 7kq2 m9xd",
+        "LINK 7KQ2--M9XD",
+        "LINK 7K-Q2-M9XD",
         "link my 2 saves",
         "LINK 2345-6789",
         "LINK ABCD-EFGH",

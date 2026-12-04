@@ -274,6 +274,21 @@ async def test_with_the_gate_off_an_unlinked_sender_is_ingested_as_before(
 # --- Linked senders ------------------------------------------------------------
 
 
+@pytest.mark.parametrize("text", ["link me 23 bars", "link pasta bar"])
+async def test_a_message_that_starts_with_link_but_holds_no_code_goes_to_chat(
+    webhooks_with_gate: WebhookClientFactory,
+    session_factory: async_sessionmaker[AsyncSession],
+    job_queue: RecordingJobQueue,
+    text: str,
+) -> None:
+    sender_id = await linked_sender(session_factory)
+
+    await deliver(webhooks_with_gate(True), text_webhook(sender_id, text))
+
+    assert signup_replies(job_queue) == []
+    assert len(job_queue.named(ANSWER_CHAT_MESSAGE_JOB)) == 1
+
+
 async def test_a_linked_senders_messages_reach_ingestion(
     webhooks_with_gate: WebhookClientFactory,
     session_factory: async_sessionmaker[AsyncSession],
