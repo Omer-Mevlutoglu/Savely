@@ -159,3 +159,29 @@ async def test_the_counts_in_redis_hold_no_email(website: Website, redis_url: st
     stored = await all_stored_bytes(redis_url)
     assert email.encode() not in stored
     assert email.lower().encode() not in stored
+
+
+async def test_the_second_email_after_finishing_an_erasure_counts_against_the_limit(
+    session_factory: async_sessionmaker[AsyncSession], ingestion_redis: ArqRedis
+) -> None:
+    settings = make_auth_settings().model_copy(update={"signup_max_email_codes_per_hour": 2})
+    website = Website(session_factory, ingestion_redis, settings)
+    email = new_email()
+    erased = (await website.provider.send_email_code(email)).provider_user_id
+    async with session_factory.begin() as session:
+        session.add(
+            ProviderAccountDeletion(
+                provider=website.provider.name,
+                provider_user_id=erased,
+                reason=ProviderDeletionReason.ERASED,
+                delete_after=NOW,
+            )
+        )
+    website.provider.sent_emails.clear()
+
+    await website.service.send_email_code(email)
+
+    assert website.provider.deleted_users == [erased]
+    assert website.provider.sent_emails == [email, email]
+    with pytest.raises(TooManyEmailCodesError):
+        await website.service.send_email_code(email)

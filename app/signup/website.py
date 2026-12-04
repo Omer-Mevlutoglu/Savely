@@ -192,7 +192,9 @@ class SignupWebsite:
         if erasure is ErasureState.PENDING:
             raise AccountDeletionPendingError
         if erasure is ErasureState.DELETED_NOW:
-            # The first code belongs to the account just deleted; this one creates a new account.
+            # The first code belongs to the account just deleted; this one creates a
+            # new account. It is a second email, so it counts against the limits too.
+            await self._take_email_code_slots(email)
             sent = await self._provider.send_email_code(email)
         delete_after = self._clock() + timedelta(
             seconds=self._settings.unlinked_web_account_ttl_seconds
